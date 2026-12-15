@@ -1,17 +1,17 @@
 body {
   font-family: var(--font-main);
-  color: var(--text--main);
+  color: var(--text-main);
   background-color: var(--bg-app);
 }
 
 h1 {
   font-family: var(--font-display, var(--font-main));
-  font-size: clamp(1.75rem, 4vw, 2.5);
+  font-size: clamp(1.75rem, 4vw, 2.5rem);
 
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1.1;
-  color: var(--text--main);
+  color: var(--text-main);
   margin-bottom: var(--space-6);
 }
 
@@ -25,15 +25,15 @@ h2 {
 }
 
 h3 {
-  font-size: clamp(1.25rem, 2vw, 1, 5rem);
+  font-size: clamp(1.25rem, 2vw, 1.5rem);
   font-weight: 600;
   margin-top: var(--space-6);
-  margin-bottom: var(--sapce-3);
+  margin-bottom: var(--space-3);
 }
 
 p {
   margin-bottom: var(--space-4);
-  color: var(--text--main);
+  color: var(--text-main);
 }
 
 a {

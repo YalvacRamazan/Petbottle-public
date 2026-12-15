@@ -1,4 +1,5 @@
 [data-theme="forest"] {
+  --bg-body: oklch(0.14 0.02 150);
   --bg-app: oklch(0.2 0.02 150);
   --bg-sidebar: oklch(0.17 0.02 150);
   --bg-panel: oklch(0.24 0.02 150);

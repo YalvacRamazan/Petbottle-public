@@ -33,5 +33,6 @@
 @import "components/blocks/quote.css" layer(components);
 @import "components/blocks/text.css" layer(components);
 @import "components/blocks/toggle.css" layer(components);
+@import "components/blocks/tiptap.css" layer(components);
 @import "utilities/animations.css" layer(utilities);
 @import "utilities/helpers.css" layer(utilities);

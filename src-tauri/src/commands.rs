@@ -67,6 +67,8 @@ fn is_path_allowed(path: &PathBuf) -> Result<(), String> {
 
     // Kullanıcı klasörlerinden biri altında mı?
     let safe_roots: Vec<std::path::PathBuf> = [
+        dirs::data_local_dir(),
+        dirs::data_dir(),
         dirs::home_dir(),
         dirs::document_dir(),
         dirs::desktop_dir(),
@@ -208,20 +210,26 @@ pub fn list_files(path: String) -> Result<Vec<FileNode>, String> {
     build_file_tree(&base_path, &base_path)
 }
 
-// Varsayilan Dizini olustur ve dondur
+// Varsayilan Uygulama Veri Dizinini olustur ve dondur
+// Linux: ~/.local/share/PetBottle
+// macOS: ~/Library/Application Support/PetBottle
+// Windows: %LOCALAPPDATA%\PetBottle
 #[tauri::command]
 pub fn get_default_path() -> Result<String, String> {
-    let base_dir = dirs::document_dir().ok_or("Belgeler klasörü bulunamadı")?;
+    let base_dir = dirs::data_local_dir()
+        .or_else(dirs::document_dir)
+        .or_else(dirs::home_dir)
+        .ok_or("Uygulama veri dizini bulunamadı")?;
 
     let default_path = base_dir.join("PetBottle");
 
     if !default_path.exists() {
         fs::create_dir_all(&default_path)
-            .map_err(|_| "Varsayilan klasor olusturulamadi".to_string())?;
+            .map_err(|_| "Varsayılan veri klasörü oluşturulamadı".to_string())?;
 
-        //Hosgeldin Dosyasi olustur
+        // İlk açılışta hoşgeldin notu oluştur
         let welcome_file = default_path.join("Hosgeldin.md");
-        let welcome_content = "# PetBottle'a Hosgeldiniz!\n\nPetBottle, markdown tabanli modern bir not alma uygulamasidir. Notlarinizi bloklar halinde olusturun, duzenleyin ve yonetin.\n\n## Nasil Kullanilir?\n\nPetBottle'da her sey bloklar uzerinden calisir. Bir blogun icindeyken:\n\n- **Enter** tusuna basarak yeni blok olusturabilirsiniz\n- **/** (slash) tusuna basarak blok turunu degistirebilirsiniz\n- **Backspace** ile bos blogu silebilirsiniz\n\n## Blok Turleri\n\nCommand Panel (/) ile su bloklari olusturabilirsiniz:\n\n1. Basliklar (H1, H2, H3)\n2. Numarali Liste\n3. Madde Isareti Listesi\n4. Yapilacaklar Listesi\n5. Alinti Blogu\n6. Kod Blogu\n7. Acilir Blok (Toggle)\n8. Bilgi Kutusu (Callout)\n9. Ayrac (Divider)\n\n## Klavye Kisayollari\n\n- **Ctrl + S** - Kaydet\n- **Ctrl + Z** - Geri Al\n- **Ctrl + Y** - Ileri Al\n- **/** - Command Panel\n- **Enter** - Yeni blok\n- **Backspace** - Bos bloku sil\n\n## Temalar\n\nSol alt kosedeki tema degistirici ile farkli gorunumler arasinda gecis yapabilirsiniz: Light, Dark, Forest, Ocean ve Sunset.\n\n---\n\nIyi calismalar! Yeni notlar olusturmak icin sol paneli kullanabilirsiniz.";
+        let welcome_content = "# PetBottle'a Hoşgeldiniz!\n\nPetBottle, markdown tabanlı modern bir not alma uygulamasıdır. Notlarınızı güvenle oluşturun, düzenleyin ve yönetin.\n\n## Nasıl Kullanılır?\n\n- **/** (slash) tuşuna basarak blok türünü seçebilirsiniz (Başlık, Liste, Kod, Bilgi Kutusu, Açılır Blok vb.)\n- **Markdown kısayollarını** doğrudan yazabilirsiniz (`#`, `-`, `1.`, `[ ]`, `>`, ```, `**kalın**`, `*italik*`)\n- Metin seçtiğinizde açılan **hızlı biçimlendirme çubuğu** ile stil verebilirsiniz\n\n## Klavye Kısayolları\n\n- **Ctrl + S** - Kaydet\n- **Ctrl + Z** - Geri Al\n- **Ctrl + Shift + Z / Ctrl + Y** - İleri Al\n- **Ctrl + B / I / E** - Kalın / İtalik / Kod\n\n---\n\nİyi çalışmalar! Yeni notlar oluşturmak için sol paneli kullanabilirsiniz.\n";
         fs::write(&welcome_file, welcome_content).ok();
     }
     Ok(default_path.to_string_lossy().to_string())

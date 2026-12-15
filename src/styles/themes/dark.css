@@ -1,4 +1,5 @@
 [data-theme="dark"] {
+  --bg-body: oklch(0.13 0.02 260);
   --bg-app: oklch(0.18 0.02 260);
   --bg-sidebar: oklch(0.15 0.02 260);
   --bg-panel: oklch(0.22 0.02 260);
@@ -9,11 +10,11 @@
   --brand-dark: oklch(0.85 0.1 260);
   --text-main: oklch(0.92 0.01 260);
   --text-muted: oklch(0.7 0.02 260);
-  --text-inserve: var(--bg-app);
+  --text-inverse: var(--bg-app);
   --border-subtle: oklch(0.3 0.02 260);
   --border-focus: var(--brand-main);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 4px12px rgba(0, 0, 0, 0.5);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
 
   --success: oklch(0.8 0.12 150);
   --warning: oklch(0.85 0.15 80);

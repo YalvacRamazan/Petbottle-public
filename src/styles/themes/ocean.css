@@ -1,4 +1,5 @@
 [data-theme="ocean"] {
+  --bg-body: oklch(0.1 0.02 230);
   --bg-app: oklch(0.14 0.02 230);
   --bg-sidebar: oklch(0.12 0.02 230);
   --bg-panel: oklch(0.18 0.03 230);
@@ -11,6 +12,7 @@
   --text-main: oklch(0.96 0.01 220);
   --text-muted: oklch(0.7 0.04 230);
   --text-inverse: oklch(0.1 0.02 230);
+  --border-subtle: oklch(0.26 0.04 230);
   --border-focus: var(--brand-main);
 
   --success: oklch(0.8 0.12 160);

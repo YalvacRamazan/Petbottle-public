@@ -1,4 +1,5 @@
 [data-theme="sunset"] {
+  --bg-body: oklch(0.13 0.03 310);
   --bg-app: oklch(0.18 0.03 310);
   --bg-sidebar: oklch(0.15 0.03 310);
   --bg-panel: oklch(0.22 0.03 310);

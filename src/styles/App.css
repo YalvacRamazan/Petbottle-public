@@ -4,9 +4,9 @@
 body {
   margin: 0;
   overflow: hidden;
-  font-family: var(--font-family-sans, sans-serif);
-  background-color: var(--bg-body, #1e1e1e);
-  color: var(--text-main, #d4d4d4);
+  font-family: var(--font-main);
+  background-color: var(--bg-body, var(--bg-sidebar));
+  color: var(--text-main);
   transition: background-color var(--transition-normal), color var(--transition-normal);
 }
 
@@ -76,11 +76,10 @@ body {
 
 /* Editor Wrapper Adjustment */
 .editor-wrapper {
-  padding: 40px;
-  max-width: 50vw; /* Ekranın ortasına gelince alt satıra geçmesi için */
-  min-width: 300px;
-  margin: 0 auto 0 30px; /* Sidebar'a dayalı olması için soldan 30px boşluk */
+  padding: 24px clamp(20px, 4vw, 48px);
   width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 /* Block styling for demo / editor */

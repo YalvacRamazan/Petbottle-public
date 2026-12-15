@@ -1,0 +1,432 @@
+/* ============================================================
+   Tiptap Editor — PetBottle Theme Integration
+   ============================================================ */
+
+.tiptap-editor-shell {
+  width: 100%;
+  min-height: calc(100vh - 180px);
+  cursor: text;
+}
+
+.petbottle-editor-prose {
+  outline: none;
+  font-family: var(--font-main);
+  color: var(--text-main);
+  font-size: var(--text-base);
+  line-height: var(--line-height-base);
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+/* Placeholder */
+.petbottle-editor-prose .is-editor-empty:first-child::before,
+.petbottle-editor-prose .is-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--text-muted);
+  opacity: 0.55;
+  pointer-events: none;
+  height: 0;
+  font-style: italic;
+}
+
+/* Paragraphs */
+.petbottle-editor-prose p {
+  margin: 0 0 var(--space-2) 0;
+}
+
+/* Headings */
+.petbottle-editor-prose h1,
+.petbottle-editor-prose h2,
+.petbottle-editor-prose h3,
+.petbottle-editor-prose h4 {
+  font-family: var(--font-display, var(--font-main));
+  color: var(--text-main);
+  line-height: var(--line-height-heading);
+  margin: var(--space-6) 0 var(--space-2) 0;
+}
+
+.petbottle-editor-prose h1:first-child,
+.petbottle-editor-prose h2:first-child,
+.petbottle-editor-prose h3:first-child {
+  margin-top: 0;
+}
+
+.petbottle-editor-prose h1 {
+  font-size: var(--text-2xl);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.petbottle-editor-prose h2 {
+  font-size: var(--text-xl);
+  font-weight: 600;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: var(--space-2);
+}
+
+.petbottle-editor-prose h3 {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+/* Inline formatting */
+.petbottle-editor-prose strong {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.petbottle-editor-prose em {
+  font-style: italic;
+}
+
+.petbottle-editor-prose s {
+  text-decoration-color: var(--danger);
+  opacity: 0.8;
+}
+
+.petbottle-editor-prose mark {
+  background-color: var(--warning);
+  color: var(--gray-900);
+  padding: 0 0.25em;
+  border-radius: 3px;
+}
+
+.petbottle-editor-prose :not(pre) > code {
+  font-family: var(--font-code);
+  font-size: 0.88em;
+  background-color: var(--bg-hover);
+  color: var(--brand-main);
+  padding: 0.15em 0.4em;
+  border-radius: var(--radius-sm);
+}
+
+.petbottle-editor-prose a {
+  color: var(--brand-main);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Lists */
+.petbottle-editor-prose ul:not([data-type="taskList"]),
+.petbottle-editor-prose ol {
+  margin: var(--space-2) 0 var(--space-3) 0;
+  padding-inline-start: var(--space-6);
+}
+
+.petbottle-editor-prose li {
+  margin-bottom: var(--space-1);
+}
+
+.petbottle-editor-prose li p {
+  margin: 0;
+}
+
+/* Task List */
+.petbottle-editor-prose ul[data-type="taskList"] {
+  list-style: none;
+  padding-inline-start: 0;
+  margin: var(--space-2) 0 var(--space-3) 0;
+}
+
+.petbottle-editor-prose ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+}
+
+.petbottle-editor-prose ul[data-type="taskList"] li > label {
+  flex: 0 0 auto;
+  margin-top: 0.2rem;
+  user-select: none;
+}
+
+.petbottle-editor-prose ul[data-type="taskList"] li > label input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  background-color: var(--bg-app);
+  border: 2px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: grid;
+  place-content: center;
+  transition: all var(--transition-fast);
+}
+
+.petbottle-editor-prose ul[data-type="taskList"] li > label input[type="checkbox"]:hover {
+  border-color: var(--brand-main);
+  background-color: var(--bg-hover);
+}
+
+.petbottle-editor-prose ul[data-type="taskList"] li > label input[type="checkbox"]:checked {
+  background-color: var(--brand-main);
+  border-color: var(--brand-main);
+}
+
+.petbottle-editor-prose ul[data-type="taskList"] li > label input[type="checkbox"]::before {
+  content: "";
+  width: 0.7rem;
+  height: 0.7rem;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  background-color: var(--text-inverse);
+  transform: scale(0);
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.petbottle-editor-prose ul[data-type="taskList"] li > label input[type="checkbox"]:checked::before {
+  transform: scale(1);
+}
+
+.petbottle-editor-prose ul[data-type="taskList"] li > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.petbottle-editor-prose ul[data-type="taskList"] li[data-checked="true"] > div {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--text-muted);
+}
+
+/* Blockquote */
+.petbottle-editor-prose blockquote {
+  margin: var(--space-4) 0;
+  padding: var(--space-3) var(--space-4);
+  border-inline-start: 4px solid var(--brand-main);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background-color: var(--bg-hover);
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.petbottle-editor-prose blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+/* Divider */
+.petbottle-editor-prose hr {
+  border: none;
+  height: 1px;
+  width: 100%;
+  margin: var(--space-6) 0;
+  background-color: var(--border-subtle);
+}
+
+/* Code Block (NodeView) */
+.petbottle-editor-prose .block-code-wrapper::before {
+  display: none;
+}
+
+.petbottle-editor-prose .code-block-header {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--bg-panel);
+}
+
+.petbottle-editor-prose .code-language-select {
+  background: transparent;
+  color: var(--text-muted);
+  border: none;
+  font-family: var(--font-code);
+  font-size: var(--text-xs);
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  outline: none;
+}
+
+.petbottle-editor-prose .code-language-select:hover {
+  color: var(--text-main);
+  background-color: var(--bg-hover);
+}
+
+.petbottle-editor-prose .code-language-select option {
+  background-color: var(--bg-panel);
+  color: var(--text-main);
+}
+
+.petbottle-editor-prose .block-code-wrapper pre {
+  margin: 0;
+  padding: var(--space-4);
+  overflow-x: auto;
+}
+
+.petbottle-editor-prose .block-code-wrapper code {
+  font-family: var(--font-code);
+  font-size: 0.9em;
+  line-height: 1.55;
+  color: var(--text-main);
+  background: none;
+  padding: 0;
+}
+
+/* Lowlight / highlight.js syntax colors */
+.hljs-comment,
+.hljs-quote {
+  color: #8b949e;
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst {
+  color: #cf222e;
+}
+.hljs-string,
+.hljs-doctag,
+.hljs-regexp {
+  color: #0a3069;
+}
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-tag .hljs-attr {
+  color: #0550ae;
+}
+.hljs-title,
+.hljs-section,
+.hljs-selector-id {
+  color: #8250df;
+}
+.hljs-type,
+.hljs-built_in {
+  color: #953800;
+}
+
+[data-theme="dark"] .hljs-keyword,
+[data-theme="dark"] .hljs-selector-tag,
+[data-theme="dark"] .hljs-subst,
+[data-theme="ocean"] .hljs-keyword,
+[data-theme="forest"] .hljs-keyword,
+[data-theme="sunset"] .hljs-keyword,
+[data-theme="sunset"] .hljs-selector-tag,
+[data-theme="sunset"] .hljs-subst {
+  color: #ff7b72;
+}
+[data-theme="dark"] .hljs-string,
+[data-theme="ocean"] .hljs-string,
+[data-theme="forest"] .hljs-string,
+[data-theme="sunset"] .hljs-string {
+  color: #a5d6ff;
+}
+[data-theme="dark"] .hljs-number,
+[data-theme="dark"] .hljs-literal,
+[data-theme="dark"] .hljs-variable,
+[data-theme="ocean"] .hljs-number,
+[data-theme="forest"] .hljs-number,
+[data-theme="sunset"] .hljs-number,
+[data-theme="sunset"] .hljs-literal,
+[data-theme="sunset"] .hljs-variable {
+  color: #79c0ff;
+}
+[data-theme="dark"] .hljs-title,
+[data-theme="dark"] .hljs-section,
+[data-theme="ocean"] .hljs-title,
+[data-theme="forest"] .hljs-title,
+[data-theme="sunset"] .hljs-title,
+[data-theme="sunset"] .hljs-section {
+  color: #d2a8ff;
+}
+[data-theme="dark"] .hljs-type,
+[data-theme="dark"] .hljs-built_in,
+[data-theme="ocean"] .hljs-type,
+[data-theme="forest"] .hljs-type,
+[data-theme="sunset"] .hljs-type,
+[data-theme="sunset"] .hljs-built_in {
+  color: #ffa657;
+}
+
+/* Toggle Block (NodeView) */
+.petbottle-editor-prose .block-toggle .toggle-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  transition: background-color var(--transition-fast);
+}
+
+.petbottle-editor-prose .block-toggle .toggle-header:hover {
+  background-color: var(--bg-hover);
+}
+
+.petbottle-editor-prose .block-toggle .toggle-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  padding: 2px;
+  cursor: pointer;
+  color: var(--text-muted);
+  border-radius: var(--radius-sm);
+}
+
+.petbottle-editor-prose .block-toggle.open .toggle-icon {
+  transform: rotate(90deg);
+  color: var(--text-main);
+}
+
+.petbottle-editor-prose .block-toggle .toggle-summary-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: var(--text-base);
+  font-weight: 500;
+  color: var(--text-main);
+  font-family: var(--font-main);
+}
+
+.petbottle-editor-prose .block-toggle.open .toggle-content-wrapper {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+/* Floating Bubble Menu */
+.editor-bubble-menu {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+
+.editor-bubble-menu .bubble-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.editor-bubble-menu .bubble-btn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-main);
+}
+
+.editor-bubble-menu .bubble-btn.is-active {
+  background-color: var(--brand-light);
+  color: var(--brand-main);
+}
+
+.editor-bubble-menu .bubble-divider {
+  width: 1px;
+  height: 18px;
+  background-color: var(--border-subtle);
+  margin: 0 4px;
+}

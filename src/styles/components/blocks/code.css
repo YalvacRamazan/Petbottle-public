@@ -64,7 +64,7 @@
   color: #79c0ff;
 }
 .token.selector,
-.token.arrt-name,
+.token.attr-name,
 .token.string,
 .token.char,
 .token.builtin,
@@ -84,6 +84,6 @@
   color: #ff7b72;
 }
 .token.function,
-.token.clas-name {
+.token.class-name {
   color: #d2a8ff;
 }

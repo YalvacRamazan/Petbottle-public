@@ -26,7 +26,8 @@
 .callout-content {
   flex: 1;
   min-width: 0;
-  color: var(--line-height-base);
+  color: var(--text-main);
+  line-height: var(--line-height-base);
 }
 
 .callout-content > *:first-child {
