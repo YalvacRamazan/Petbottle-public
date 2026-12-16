@@ -2,7 +2,7 @@
   /* Typography */
   --font-main: "Inter", "system-ui", -apple-system, sans-serif;
 
-  --font-code: "Fira Code", "JetBrains Mono", monospace;
+  --font-code: "JetBrains Mono", "Fira Code", monospace;
 
   --font-display: "Plus Jakarta Sans", var(--font-main);
 
