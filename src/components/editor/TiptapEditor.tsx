@@ -1,5 +1,5 @@
-import { useEffect, useState, useCallback, useRef } from "react";
-import { useEditor, EditorContent, ReactNodeViewRenderer } from "@tiptap/react";
+import { useEffect, useState, useCallback, useRef, type MutableRefObject } from "react";
+import { useEditor, EditorContent, ReactNodeViewRenderer, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import StarterKit from "@tiptap/starter-kit";
 import TaskList from "@tiptap/extension-task-list";
@@ -32,21 +32,49 @@ interface TiptapEditorProps {
   fileKey: string;
   initialMarkdown: string;
   onMarkdownChange: (markdown: string) => void;
+  onDirty?: () => void;
+  flushMarkdownRef?: MutableRefObject<(() => string) | null>;
   onSave?: (markdown: string) => void;
 }
+
+const SERIALIZE_DEBOUNCE_MS = 300;
 
 export const TiptapEditor = ({
   fileKey,
   initialMarkdown,
   onMarkdownChange,
+  onDirty,
+  flushMarkdownRef,
   onSave,
 }: TiptapEditorProps) => {
   const [commandPanelOpen, setCommandPanelOpen] = useState(false);
   const [commandPanelPos, setCommandPanelPos] = useState({ top: 0, left: 0 });
   const slashPosRef = useRef<number | null>(null);
   const latestMarkdownRef = useRef(initialMarkdown);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasPendingChangesRef = useRef(false);
+  const pendingEditorRef = useRef<Editor | null>(null);
+  const onMarkdownChangeRef = useRef(onMarkdownChange);
+  const onDirtyRef = useRef(onDirty);
   const onSaveRef = useRef(onSave);
+  onMarkdownChangeRef.current = onMarkdownChange;
+  onDirtyRef.current = onDirty;
   onSaveRef.current = onSave;
+
+  const flushMarkdown = useCallback((): string => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const activeEditor = pendingEditorRef.current;
+    if (hasPendingChangesRef.current && activeEditor && !activeEditor.isDestroyed) {
+      const md = htmlToMarkdown(activeEditor.getHTML());
+      latestMarkdownRef.current = md;
+      hasPendingChangesRef.current = false;
+      onMarkdownChangeRef.current(md);
+    }
+    return latestMarkdownRef.current;
+  }, []);
 
   const editor = useEditor(
     {
@@ -93,10 +121,10 @@ export const TiptapEditor = ({
           spellcheck: "true",
         },
         handleKeyDown: (view, event) => {
-          // Ctrl/Cmd + S -> Save current markdown immediately
+          // Ctrl/Cmd + S -> Flush debounced markdown and save immediately
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
             event.preventDefault();
-            onSaveRef.current?.(latestMarkdownRef.current);
+            onSaveRef.current?.(flushMarkdown());
             return true;
           }
 
@@ -132,19 +160,57 @@ export const TiptapEditor = ({
         },
       },
       onUpdate: ({ editor: activeEditor }) => {
-        const md = htmlToMarkdown(activeEditor.getHTML());
-        latestMarkdownRef.current = md;
-        onMarkdownChange(md);
+        pendingEditorRef.current = activeEditor;
+        hasPendingChangesRef.current = true;
+        onDirtyRef.current?.();
+        if (debounceTimerRef.current) {
+          clearTimeout(debounceTimerRef.current);
+        }
+        debounceTimerRef.current = setTimeout(() => {
+          debounceTimerRef.current = null;
+          if (!activeEditor.isDestroyed) {
+            const md = htmlToMarkdown(activeEditor.getHTML());
+            latestMarkdownRef.current = md;
+            hasPendingChangesRef.current = false;
+            onMarkdownChangeRef.current(md);
+          }
+        }, SERIALIZE_DEBOUNCE_MS);
       },
     },
     [fileKey]
   );
 
-  // Reset latestMarkdownRef when fileKey changes (useEditor recreates with initialMarkdown)
+  // Expose synchronous flush handle to parent (save, file switch, tab switch)
+  useEffect(() => {
+    if (flushMarkdownRef) {
+      flushMarkdownRef.current = flushMarkdown;
+    }
+    return () => {
+      if (flushMarkdownRef && flushMarkdownRef.current === flushMarkdown) {
+        flushMarkdownRef.current = null;
+      }
+    };
+  }, [flushMarkdownRef, flushMarkdown]);
+
+  // Reset refs when fileKey changes; flush any pending edits on cleanup
   useEffect(() => {
     latestMarkdownRef.current = initialMarkdown;
+    hasPendingChangesRef.current = false;
     slashPosRef.current = null;
     setCommandPanelOpen(false);
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      const pendingEditor = pendingEditorRef.current;
+      if (hasPendingChangesRef.current && pendingEditor && !pendingEditor.isDestroyed) {
+        const md = htmlToMarkdown(pendingEditor.getHTML());
+        latestMarkdownRef.current = md;
+        hasPendingChangesRef.current = false;
+        onMarkdownChangeRef.current(md);
+      }
+    };
   }, [fileKey, initialMarkdown]);
 
   const handleSelectCommand = useCallback(

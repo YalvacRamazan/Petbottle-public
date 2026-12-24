@@ -65,14 +65,15 @@ impl DocumentState {
     // History Managment
 
     fn save_to_history(&mut self) {
+        if self.history.get(self.history_index) == Some(&self.blocks) {
+            return;
+        }
+
         // Mevcut pozisyondan sonraki history'yi sil (yani branch basliyor)
-        // Ornek: [A, B, C] ve index=1 ise , C silinir
         self.history.truncate(self.history_index + 1);
 
-        // klonla ekle
+        // Mevcut durumu klonla ekle (invariant: history[history_index] == blocks)
         self.history.push(self.blocks.clone());
-
-        // Index'i guncelle
         self.history_index = self.history.len() - 1;
 
         // Maximum boyutu asarsa, en eski durumlari sil
@@ -83,34 +84,35 @@ impl DocumentState {
         }
     }
 
+    fn flush_pending_snapshot(&mut self) {
+        self.save_to_history();
+    }
+
     // Undo
     pub fn undo(&mut self) -> Option<Vec<Block>> {
-        //En basa geldiysek, geri alinacak bir sey yok
+        // Snapshot edilmemis update_block degisikliklerini history ucuna al
+        self.flush_pending_snapshot();
+
+        // En basa geldiysek, geri alinacak bir sey yok
         if self.history_index == 0 {
             return None;
         }
 
-        // Bir sonraki duruma git
         self.history_index -= 1;
-
-        // 0 durumu yukle
         self.blocks = self.history[self.history_index].clone();
         self.is_dirty = true;
 
         Some(self.blocks.clone())
     }
 
-    //Redo
-
+    // Redo
     pub fn redo(&mut self) -> Option<Vec<Block>> {
         // En sona geldiysek, ileri alinacak bir sey yok
         if self.history_index >= self.history.len() - 1 {
             return None;
         }
 
-        //Bir sonraki duruma git
         self.history_index += 1;
-        // 0 durumu yukle
         self.blocks = self.history[self.history_index].clone();
         self.is_dirty = true;
 
@@ -170,7 +172,7 @@ impl DocumentState {
         exit_to_parent: bool,
         block_type: Option<BlockType>,
     ) -> Block {
-        self.save_to_history();
+        self.flush_pending_snapshot();
 
         let new_block = match block_type {
             Some(bt) => Block::empty_with_type(bt),
@@ -198,21 +200,26 @@ impl DocumentState {
         }
 
         self.is_dirty = true;
+        self.save_to_history();
         new_block_clone
     }
 
     // Belirtilen blogun hemen sonrasina kardes blok ekle
     fn add_sibling_block(&mut self, after_id: &str, new_block: Block) {
-        fn add_after_recursive(blocks: &mut Vec<Block>, after_id: &str, new_block: Block) -> bool {
+        fn add_after_recursive(
+            blocks: &mut Vec<Block>,
+            after_id: &str,
+            new_block: &mut Option<Block>,
+        ) -> bool {
             for i in 0..blocks.len() {
                 if blocks[i].id == after_id {
-                    //Blogu bulduk, hemen sonrasina ekle
-                    blocks.insert(i + 1, new_block);
+                    if let Some(block) = new_block.take() {
+                        blocks.insert(i + 1, block);
+                    }
                     return true;
                 }
-                //Chilren'da ara
                 if let Some(ref mut children) = blocks[i].children {
-                    if add_after_recursive(children, after_id, new_block.clone()) {
+                    if add_after_recursive(children, after_id, new_block) {
                         return true;
                     }
                 }
@@ -220,46 +227,29 @@ impl DocumentState {
 
             false
         }
-        add_after_recursive(&mut self.blocks, after_id, new_block);
+        let mut pending = Some(new_block);
+        add_after_recursive(&mut self.blocks, after_id, &mut pending);
     }
 
-    //Block silme (del)
-
+    // Block silme (del)
     // Bos Blokta Backspace'e basildiginda cagirilir
-
-    //Donus: Bir onceki blogun Id' si (focus icin)
-
+    // Donus: Bir onceki blogun Id'si (focus icin)
     pub fn delete_block(&mut self, block_id: &str) -> Option<String> {
-        self.save_to_history();
+        self.flush_pending_snapshot();
 
-        //Once tum bloklari duzlestir (onceki blogu bulmak icin)
-        let flat_blocks = self.flatten_blocks();
-
-        // Silinecek blogun index'ini bul
-        let current_index = flat_blocks.iter().position(|b| b.id == block_id);
-
-        // Bir onceki blogun ID' sini al
-        let prev_block_id = current_index.and_then(|idx| {
-            if idx > 0 {
-                Some(flat_blocks[idx - 1].id.clone())
-            } else {
-                None
-            }
-        });
+        // Klonlamadan onceki blogun ID'sini bul
+        let prev_block_id = self.find_prev_block_id(block_id);
 
         // Recursive helper: Blogu sil
         fn delete_recursive(blocks: &mut Vec<Block>, id: &str) -> bool {
-            //Once bu seviyede ara
             if let Some(pos) = blocks.iter().position(|b| b.id == id) {
                 blocks.remove(pos);
                 return true;
             }
 
-            // Children'larda ara
             for block in blocks.iter_mut() {
                 if let Some(ref mut children) = block.children {
                     if delete_recursive(children, id) {
-                        //Bos children'i None yap
                         if children.is_empty() {
                             block.children = None;
                         }
@@ -279,29 +269,70 @@ impl DocumentState {
             if self.blocks.is_empty() {
                 self.blocks.push(Block::empty());
             }
+            self.save_to_history();
         }
         prev_block_id
     }
 
+    fn find_prev_block_id(&self, target_id: &str) -> Option<String> {
+        fn walk<'a>(
+            blocks: &'a [Block],
+            target_id: &str,
+            prev: &mut Option<&'a str>,
+        ) -> Option<Option<&'a str>> {
+            for block in blocks {
+                if block.id == target_id {
+                    return Some(*prev);
+                }
+                *prev = Some(block.id.as_str());
+                if let Some(ref children) = block.children {
+                    if let Some(found) = walk(children, target_id, prev) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+
+        let mut prev = None;
+        walk(&self.blocks, target_id, &mut prev)
+            .flatten()
+            .map(|id| id.to_string())
+    }
+
+    fn subtree_contains(block: &Block, target_id: &str) -> bool {
+        if block.id == target_id {
+            return true;
+        }
+        block
+            .children
+            .as_ref()
+            .map_or(false, |c| c.iter().any(|b| Self::subtree_contains(b, target_id)))
+    }
+
     // Blok tasima (move)
-
     // as_child: true ise, hedefin children'ina ekle (nesting)
-
     pub fn move_block(&mut self, block_id: &str, target_id: &str, as_child: bool) -> bool {
-        self.save_to_history();
+        if block_id == target_id || self.find_block(target_id).is_none() {
+            return false;
+        }
+        match self.find_block(block_id) {
+            Some(src) if Self::subtree_contains(src, target_id) => return false,
+            None => return false,
+            Some(_) => {}
+        }
 
-        // Blogu mevut konumdan cikar
-        let block = self.remove_block_by_id(block_id);
+        self.flush_pending_snapshot();
 
-        if let Some(block) = block {
+        // Blogu mevcut konumdan cikar
+        if let Some(block) = self.remove_block_by_id(block_id) {
             if as_child {
-                // hedefin children'ina ekle
                 self.add_as_child(target_id, block);
             } else {
-                // Hedefin hemen sonrasina ekle
                 self.add_sibling_block(target_id, block);
             }
             self.is_dirty = true;
+            self.save_to_history();
             return true;
         }
         false
@@ -310,12 +341,10 @@ impl DocumentState {
     // Blogu ID'ye gore cikar ve dondur
     fn remove_block_by_id(&mut self, id: &str) -> Option<Block> {
         fn remove_recursive(blocks: &mut Vec<Block>, id: &str) -> Option<Block> {
-            //Bu seviyede ara
             if let Some(pos) = blocks.iter().position(|b| b.id == id) {
                 return Some(blocks.remove(pos));
             }
 
-            // Children'larda ara
             for block in blocks.iter_mut() {
                 if let Some(ref mut children) = block.children {
                     if let Some(removed) = remove_recursive(children, id) {
@@ -333,34 +362,39 @@ impl DocumentState {
 
     // Hedef blogun children'ina ekle
     fn add_as_child(&mut self, parent_id: &str, child: Block) {
-        fn add_child_recursive(blocks: &mut Vec<Block>, parent_id: &str, child: Block) -> bool {
+        fn add_child_recursive(
+            blocks: &mut Vec<Block>,
+            parent_id: &str,
+            child: &mut Option<Block>,
+        ) -> bool {
             for block in blocks.iter_mut() {
                 if block.id == parent_id {
-                    block.add_child(child);
+                    if let Some(node) = child.take() {
+                        block.add_child(node);
+                    }
                     return true;
                 }
                 if let Some(ref mut children) = block.children {
-                    if add_child_recursive(children, parent_id, child.clone()) {
+                    if add_child_recursive(children, parent_id, child) {
                         return true;
                     }
                 }
             }
             false
         }
-        add_child_recursive(&mut self.blocks, parent_id, child);
+        let mut pending = Some(child);
+        add_child_recursive(&mut self.blocks, parent_id, &mut pending);
     }
 
     // Blok Turu Degistirme
-
-    //command panel den blok turu secildiginde cagirilir
-
+    // command panel den blok turu secildiginde cagirilir
     pub fn change_block_type(
         &mut self,
         block_id: &str,
         new_type: BlockType,
         depth: Option<u8>,
     ) -> bool {
-        self.save_to_history();
+        self.flush_pending_snapshot();
 
         fn change_type_recursive(
             blocks: &mut Vec<Block>,
@@ -370,11 +404,9 @@ impl DocumentState {
         ) -> bool {
             for block in blocks.iter_mut() {
                 if block.id == id {
-                    // Toggle'a dönüşürken is_collapsed ayarla
                     if new_type == BlockType::Toggle {
                         block.is_collapsed = Some(true);
                     } else if block.block_type == BlockType::Toggle {
-                        // Toggle'dan başka tipe dönüşürken is_collapsed temizle
                         block.is_collapsed = None;
                     }
                     block.block_type = new_type;
@@ -382,7 +414,7 @@ impl DocumentState {
                     return true;
                 }
                 if let Some(ref mut children) = block.children {
-                    if change_type_recursive(children, id, new_type.clone(), depth) {
+                    if change_type_recursive(children, id, new_type, depth) {
                         return true;
                     }
                 }
@@ -393,13 +425,14 @@ impl DocumentState {
         let result = change_type_recursive(&mut self.blocks, block_id, new_type, depth);
         if result {
             self.is_dirty = true;
+            self.save_to_history();
         }
         result
     }
 
     // Blok depth seviyesini dusur
     pub fn decrease_depth(&mut self, block_id: &str) -> bool {
-        self.save_to_history();
+        self.flush_pending_snapshot();
 
         fn decrease_recursive(blocks: &mut Vec<Block>, id: &str) -> bool {
             for block in blocks.iter_mut() {
@@ -425,6 +458,7 @@ impl DocumentState {
         let result = decrease_recursive(&mut self.blocks, block_id);
         if result {
             self.is_dirty = true;
+            self.save_to_history();
         }
         result
     }
@@ -500,16 +534,16 @@ impl DocumentState {
 
     // Kod blogu dilini (infoString) guncelle
     pub fn update_info_string(&mut self, block_id: &str, info_string: String) -> bool {
-        self.save_to_history();
+        self.flush_pending_snapshot();
 
-        fn update_recursive(blocks: &mut Vec<Block>, id: &str, info: String) -> bool {
+        fn update_recursive(blocks: &mut Vec<Block>, id: &str, info: &str) -> bool {
             for block in blocks.iter_mut() {
                 if block.id == id {
-                    block.info_string = Some(info);
+                    block.info_string = Some(info.to_string());
                     return true;
                 }
                 if let Some(ref mut children) = block.children {
-                    if update_recursive(children, id, info.clone()) {
+                    if update_recursive(children, id, info) {
                         return true;
                     }
                 }
@@ -517,9 +551,10 @@ impl DocumentState {
             false
         }
 
-        let result = update_recursive(&mut self.blocks, block_id, info_string);
+        let result = update_recursive(&mut self.blocks, block_id, &info_string);
         if result {
             self.is_dirty = true;
+            self.save_to_history();
         }
         result
     }
@@ -653,44 +688,77 @@ mod tests {
     }
 
     #[test]
-    fn test_undo_redo() {
+    fn test_undo_redo_preserves_latest_change() {
         let blocks = vec![Block::paragraph("Baslangic")];
         let id = blocks[0].id.clone();
         let mut state = DocumentState::new("doc_1", "/test.md", blocks);
 
-        // Degisiklik yap
-        state.save_content_snapshot();
         state.update_block(&id, "Degisiklik 1");
         state.save_content_snapshot();
         state.update_block(&id, "Degisiklik 2");
 
-        // History durumu:
-        // [0] = Baslangic (initial)
-        // [1] = Baslangic (update_block("Degisiklik 1") oncesi kaydedilir)
-        // [2] = Degisiklik 1 (update_block("Degisiklik 2") oncesi kaydedilir)
-        // index = 2, current blocks = "Degisiklik 2"
-
-        // Ilk undo: index 2 -> 1, blocks = history[1] = "Baslangic"
-        // NOT: Bu davranis beklenmedik olabilir - save_to_history mevcut durumu kaydediyor
-        // ama truncate(index+1) sonra push yapiyor, yani initial state korunuyor
+        // Undo without calling save_content_snapshot first
         let result = state.undo();
         assert!(result.is_some());
-        // Gercek cikti: `left: "Baslangic"` - bu doğru çalışma şekli
+        assert_eq!(state.blocks[0].content, "Degisiklik 1");
+
+        let result = state.undo();
+        assert!(result.is_some());
         assert_eq!(state.blocks[0].content, "Baslangic");
 
-        // Ikinci Undo: Olamaz cunku index=0'a gidiyoruz ve undo None doner
-        // Hayir, wait - index simdi 1, bir onceki 0. Undo None donmeli cunku index=0'dayken undo yok
-        // Ama bizim durumumuzda index=1, yani bir undo daha yapilabilir
-        let result = state.undo();
-        // index = 0, history_index == 0 ise undo yapilamaz, ama su an index=1 idi
-        // Yani bu undo basarili olmali
-        assert!(result.is_some());
-        assert_eq!(state.blocks[0].content, "Baslangic"); // history[0] = Baslangic
+        assert!(state.undo().is_none());
 
-        // Redo: index 0 -> 1, blocks = history[1] = "Baslangic"
         let result = state.redo();
         assert!(result.is_some());
-        assert_eq!(state.blocks[0].content, "Baslangic");
+        assert_eq!(state.blocks[0].content, "Degisiklik 1");
+
+        let result = state.redo();
+        assert!(result.is_some());
+        assert_eq!(state.blocks[0].content, "Degisiklik 2");
+
+        assert!(state.redo().is_none());
+
+        // Also test with explicit save_content_snapshot before undo
+        state.update_block(&id, "Degisiklik 3");
+        state.save_content_snapshot();
+        let result = state.undo();
+        assert!(result.is_some());
+        assert_eq!(state.blocks[0].content, "Degisiklik 2");
+        let result = state.redo();
+        assert!(result.is_some());
+        assert_eq!(state.blocks[0].content, "Degisiklik 3");
+    }
+
+    #[test]
+    fn test_move_block_into_own_descendant_rejected() {
+        let mut parent = Block::bullet_list("Parent");
+        let mut child = Block::bullet_list("Child");
+        let grandchild = Block::bullet_list("Grandchild");
+
+        let parent_id = parent.id.clone();
+        let child_id = child.id.clone();
+        let grandchild_id = grandchild.id.clone();
+
+        child.add_child(grandchild);
+        parent.add_child(child);
+
+        let mut state = DocumentState::new("doc_1", "/test.md", vec![parent]);
+
+        assert!(!state.move_block(&parent_id, &parent_id, true));
+        assert!(!state.move_block(&parent_id, &child_id, true));
+        assert!(!state.move_block(&parent_id, &grandchild_id, false));
+        assert_eq!(state.flatten_blocks().len(), 3);
+    }
+
+    #[test]
+    fn test_move_block_nonexistent_target_preserves_block() {
+        let block = Block::paragraph("Keep me");
+        let id = block.id.clone();
+        let mut state = DocumentState::new("doc_1", "/test.md", vec![block]);
+
+        assert!(!state.move_block(&id, "missing_id", false));
+        assert_eq!(state.blocks.len(), 1);
+        assert_eq!(state.blocks[0].id, id);
     }
 
     #[test]

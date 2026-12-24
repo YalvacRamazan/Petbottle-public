@@ -31,69 +31,70 @@ pub fn parse_markdown(content: &str) -> Document {
     // Sonuc bloklar
     let mut blocks: Vec<Block> = Vec::new();
 
-    // Ic ice yapilar icin yigin (stack)
-    // Ornek: Liste icinde liste oldugunda kullanilir
-    let mut stack: Vec<Block> = Vec::new();
+    // Ic ice listeler icin yiginlar
+    let mut list_type_stack: Vec<BlockType> = Vec::new();
+    let mut item_stack: Vec<Block> = Vec::new();
 
     // Mevcut metin biriktirici
     // Birden fazla Text event'i birlestirmek icin
     let mut current_text = String::new();
 
-    //Mevcut blok turu (None = henuz blok baslamadi)
+    // Mevcut blok turu (None = henuz blok baslamadi)
     let mut current_block_type: Option<BlockType> = None;
 
     // Baslik seviyesi (heading icin)
     let mut current_heading_level: Option<u8> = None;
 
-    //Kod blogu icinde miyiz?
+    // Kod blogu icinde miyiz?
     let mut in_code_block = false;
 
     // Kod blogu dil bilgisi (ornegin: "rust", "javascript")
     let mut current_info_string: Option<String> = None;
 
-    // Checkbox isaret durumu
-    let mut current_checkbox_checked: Option<bool> = None;
-
-    //Event isleme
-
+    // Event isleme
     for event in parser {
         match event {
             // Baslangic eventleri (Start)
             Event::Start(tag) => {
                 match tag {
-                    //baslik
+                    // baslik
                     Tag::Heading { level, .. } => {
                         current_block_type = Some(BlockType::Heading);
                         current_heading_level = Some(heading_level_to_u8(level));
                     }
                     // paragraph
                     Tag::Paragraph => {
-                        // Eger liste icinde degilsek paragraf baslat
-                        if current_block_type.is_none() {
+                        // Eger liste icinde degilsek ve baska blok acik degilse paragraf baslat
+                        if item_stack.is_empty() && current_block_type.is_none() {
                             current_block_type = Some(BlockType::Paragraph);
                         }
                     }
 
                     // Listeler
                     Tag::List(ordered) => {
-                        if ordered.is_some() {
-                            current_block_type = Some(BlockType::NumberedList);
-                        } else {
-                            current_block_type = Some(BlockType::BulletList);
+                        if let Some(parent_item) = item_stack.last_mut() {
+                            let trimmed = current_text.trim();
+                            if !trimmed.is_empty() {
+                                parent_item.content = trimmed.to_string();
+                                current_text.clear();
+                            }
                         }
+                        let list_type = if ordered.is_some() {
+                            BlockType::NumberedList
+                        } else {
+                            BlockType::BulletList
+                        };
+                        list_type_stack.push(list_type);
+                        current_block_type = Some(list_type);
                     }
 
-                    //Liste elemanin baslangici
+                    // Liste elemanin baslangici
                     Tag::Item => {
-                        // Mevcut blogun yanina al (nested icin)
-                        if let Some(block_type) = current_block_type.take() {
-                            let block = Block::new(block_type, &current_text.trim());
-                            if !stack.is_empty() {
-                                //Ic ice liste elemani
-                                stack.push(block);
-                            }
-                            current_text.clear();
-                        }
+                        let list_type = list_type_stack
+                            .last()
+                            .copied()
+                            .unwrap_or(BlockType::BulletList);
+                        item_stack.push(Block::new(list_type, ""));
                     }
 
                     // Alinti baslangici (>)
@@ -101,7 +102,7 @@ pub fn parse_markdown(content: &str) -> Document {
                         current_block_type = Some(BlockType::Quote);
                     }
 
-                    //Kod Blogu baslangici (```)
+                    // Kod Blogu baslangici (```)
                     Tag::CodeBlock(kind) => {
                         current_block_type = Some(BlockType::Code);
                         in_code_block = true;
@@ -139,60 +140,71 @@ pub fn parse_markdown(content: &str) -> Document {
 
                     // Paragraf Bitisi
                     TagEnd::Paragraph => {
-                        if current_block_type == Some(BlockType::Paragraph) {
+                        if item_stack.is_empty() && current_block_type == Some(BlockType::Paragraph)
+                        {
                             let text = current_text.trim();
                             if !text.is_empty() {
                                 blocks.push(Block::paragraph(text));
                             }
                             current_text.clear();
                             current_block_type = None;
+                        } else if current_block_type == Some(BlockType::Quote)
+                            && !current_text.ends_with('\n')
+                        {
+                            current_text.push('\n');
                         }
                     }
 
                     // Liste elemani bitisi
                     TagEnd::Item => {
-                        let text = current_text.trim().to_string();
-                        current_text.clear();
+                        if let Some(mut item) = item_stack.pop() {
+                            let text = current_text.trim();
+                            if !text.is_empty() {
+                                if item.content.is_empty() {
+                                    item.content = text.to_string();
+                                } else {
+                                    item.content.push(' ');
+                                    item.content.push_str(text);
+                                }
+                                current_text.clear();
+                            }
 
-                        // Blok turune gore olustur
-                        let block_type =
-                            current_block_type.clone().unwrap_or(BlockType::BulletList);
-
-                        let mut block = Block::new(block_type, &text);
-                        if let Some(checked) = current_checkbox_checked.take() {
-                            block.checked = Some(checked);
+                            if let Some(parent) = item_stack.last_mut() {
+                                parent.add_child(item);
+                            } else {
+                                blocks.push(item);
+                            }
                         }
-                        blocks.push(block);
                     }
 
                     // Liste Bitisi
                     TagEnd::List(_) => {
-                        current_block_type = None;
+                        list_type_stack.pop();
+                        if list_type_stack.is_empty() {
+                            current_block_type = None;
+                        } else {
+                            current_block_type = list_type_stack.last().copied();
+                        }
                     }
 
-                    //Alinti Bitisi
+                    // Alinti Bitisi
                     TagEnd::BlockQuote => {
-                        let mut content = current_text.trim().to_string();
-                        let block_type = if content.starts_with("[!info]") {
-                            content = content.replace("[!info]", "").trim().to_string();
-                            // If the next line has ">", trim will take care of it or we might have to remove it
-                            // Actually, pulldown_cmark handles the ">" prefix automatically, so current_text is just the inner text.
-                            // So current_text will be "[!info]\n İçerik" or similar.
-                            BlockType::Callout
-                        } else if content.starts_with("[!toggle]") {
-                            content = content.replace("[!toggle]", "").trim().to_string();
-                            BlockType::Toggle
+                        let raw = current_text.trim();
+                        let (block_type, content) = if let Some(rest) = raw.strip_prefix("[!info]") {
+                            (BlockType::Callout, rest.trim())
+                        } else if let Some(rest) = raw.strip_prefix("[!toggle]") {
+                            (BlockType::Toggle, rest.trim())
                         } else {
-                            BlockType::Quote
+                            (BlockType::Quote, raw)
                         };
-                        
-                        let block = Block::new(block_type, &content);
+
+                        let block = Block::new(block_type, content);
                         blocks.push(block);
                         current_text.clear();
                         current_block_type = None;
                     }
 
-                    // kod Blogunun Bitisi
+                    // Kod Blogunun Bitisi
                     TagEnd::CodeBlock => {
                         let block =
                             Block::code(current_text.trim_end(), current_info_string.as_deref());
@@ -213,13 +225,17 @@ pub fn parse_markdown(content: &str) -> Document {
 
             // Checkbox (TaskListMarker)
             Event::TaskListMarker(checked) => {
-                current_block_type = Some(BlockType::Checkbox);
-                current_checkbox_checked = Some(checked);
+                if let Some(item) = item_stack.last_mut() {
+                    item.block_type = BlockType::Checkbox;
+                    item.checked = Some(checked);
+                } else {
+                    current_block_type = Some(BlockType::Checkbox);
+                }
             }
 
-            //Kod Event
+            // Kod Event
             Event::Code(code) => {
-                //Inline code: `kod` seklinde
+                // Inline code: `kod` seklinde
                 current_text.push('`');
                 current_text.push_str(&code);
                 current_text.push('`');
@@ -230,10 +246,9 @@ pub fn parse_markdown(content: &str) -> Document {
                 blocks.push(Block::new(BlockType::Divider, ""));
             }
 
-            // Sert satir sonu
+            // Sert/yumusak satir sonu
             Event::SoftBreak | Event::HardBreak => {
-                // Kod blogu icindeki satir sonlarini koru
-                if in_code_block {
+                if in_code_block || current_block_type == Some(BlockType::Quote) {
                     current_text.push('\n');
                 } else {
                     current_text.push(' ');
@@ -264,86 +279,130 @@ pub fn parse_markdown(content: &str) -> Document {
 // kendi kendini cagirir (children)
 
 pub fn serialize_blocks(blocks: &[Block]) -> String {
-    serialize_blocks_with_indent(blocks, 0)
+    let mut result = String::with_capacity(blocks.len() * 32);
+    serialize_blocks_with_indent(blocks, 0, &mut result);
+    result
 }
 
-// Belirli bir girinti seviyesiyle serialize et
+// Belirli bir girinti seviyesiyle tek tampona serialize et
 // indent_level: Kac seviye iceride oldugumuzu gosterir (nested lists icin)
-fn serialize_blocks_with_indent(blocks: &[Block], indent_level: usize) -> String {
-    let mut result = String::new();
-
-    //Girinti boslugu (her seviye icin 2 bosluk)
+fn serialize_blocks_with_indent(blocks: &[Block], indent_level: usize, out: &mut String) {
     let indent = "  ".repeat(indent_level);
 
     for block in blocks {
-        let line = match block.block_type {
-            // Baslik (# ## ###)
-            // Basliklar girinti almaz (md rule)
+        match block.block_type {
+            // Baslik (# ## ###) - Basliklar girinti almaz
             BlockType::Heading => {
-                let level = block.depth.unwrap_or(1);
-                let hashes = "#".repeat(level as usize);
-                format!("{} {}\n", hashes, block.content)
+                let level = block.depth.unwrap_or(1) as usize;
+                for _ in 0..level {
+                    out.push('#');
+                }
+                out.push(' ');
+                out.push_str(&block.content);
+                out.push('\n');
             }
 
-            // paragraf
-            // paragraftan sonra bos satir birak (md rule)
+            // Paragraf
             BlockType::Paragraph => {
-                format!("{}{}\n\n", indent, block.content)
+                out.push_str(&indent);
+                out.push_str(&block.content);
+                out.push_str("\n\n");
             }
 
             // Madde Isaretli Liste (-)
             BlockType::BulletList => {
-                format!("{}- {}\n", indent, block.content)
+                out.push_str(&indent);
+                out.push_str("- ");
+                out.push_str(&block.content);
+                out.push('\n');
             }
 
-            //Numarali Liste
+            // Numarali Liste
             BlockType::NumberedList => {
-                format!("{}1. {}\n", indent, block.content)
+                out.push_str(&indent);
+                out.push_str("1. ");
+                out.push_str(&block.content);
+                out.push('\n');
             }
 
-            //CheckBox(- [ ])
+            // CheckBox (- [ ])
             BlockType::Checkbox => {
                 let check_mark = if block.checked.unwrap_or(false) { "x" } else { " " };
-                format!("{}- [{}] {}\n", indent, check_mark, block.content)
+                out.push_str(&indent);
+                out.push_str("- [");
+                out.push_str(check_mark);
+                out.push_str("] ");
+                out.push_str(&block.content);
+                out.push('\n');
             }
 
-            // Alinti (>)
+            // Alinti (>) - Cok satirli icerikte her satira onek ekle
             BlockType::Quote => {
-                format!("{}>{}\n", indent, block.content)
+                write_prefixed_lines(out, &indent, "> ", &block.content);
+                out.push('\n');
             }
 
             // Yatay cizgi (---)
             BlockType::Divider => {
-                format!("---\n")
+                out.push_str("---\n");
             }
 
             // Callout (> [!info])
             BlockType::Callout => {
-                format!("{}> [!info]\n{}> {}\n", indent, indent, block.content)
+                out.push_str(&indent);
+                out.push_str("> [!info]\n");
+                write_prefixed_lines(out, &indent, "> ", &block.content);
+                out.push('\n');
             }
 
             // Acilir Blok (> [!toggle])
             BlockType::Toggle => {
-                format!("{}> [!toggle]\n{}> {}\n", indent, indent, block.content)
+                out.push_str(&indent);
+                out.push_str("> [!toggle]\n");
+                write_prefixed_lines(out, &indent, "> ", &block.content);
+                out.push('\n');
             }
 
             // Kod Blogu (```)
             BlockType::Code => {
                 let lang = block.info_string.as_deref().unwrap_or("");
-                format!("```{}\n{}{}\n```\n", lang, indent, block.content)
+                out.push_str("```");
+                out.push_str(lang);
+                out.push('\n');
+                for line in block.content.lines() {
+                    out.push_str(&indent);
+                    out.push_str(line);
+                    out.push('\n');
+                }
+                if block.content.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str("```\n");
             }
-        };
-
-        result.push_str(&line);
+        }
 
         if let Some(children) = &block.children {
             if !children.is_empty() {
-                result.push_str(&serialize_blocks_with_indent(children, indent_level + 1));
+                serialize_blocks_with_indent(children, indent_level + 1, out);
             }
         }
     }
+}
 
-    result
+fn write_prefixed_lines(out: &mut String, indent: &str, prefix: &str, content: &str) {
+    let mut wrote_any = false;
+    for line in content.lines() {
+        out.push_str(indent);
+        out.push_str(prefix);
+        out.push_str(line);
+        out.push('\n');
+        wrote_any = true;
+    }
+    if !wrote_any {
+        out.push_str(indent);
+        out.push_str(prefix.trim_end());
+        out.push('\n');
+    }
 }
 
 // yardimci func.
@@ -426,5 +485,38 @@ mod tests {
         assert!(result.contains("# Başlık"));
         assert!(result.contains("paragraf"));
         assert!(result.contains("- Liste 1"));
+    }
+
+    #[test]
+    fn test_parse_nested_lists() {
+        let markdown = "- Parent 1\n  - Child 1a\n  - [x] Child 1b\n- Parent 2\n";
+        let doc = parse_markdown(markdown);
+
+        assert_eq!(doc.children.len(), 2);
+        assert_eq!(doc.children[0].content, "Parent 1");
+        let children = doc.children[0].children.as_ref().expect("children expected");
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].content, "Child 1a");
+        assert_eq!(children[1].block_type, BlockType::Checkbox);
+        assert_eq!(children[1].checked, Some(true));
+        assert_eq!(doc.children[1].content, "Parent 2");
+    }
+
+    #[test]
+    fn test_serialize_multiline_quote_and_callout() {
+        let blocks = vec![
+            Block::new(BlockType::Quote, "Satir 1\nSatir 2"),
+            Block::new(BlockType::Callout, "Bilgi 1\nBilgi 2"),
+        ];
+        let md = serialize_blocks(&blocks);
+        assert!(md.contains("> Satir 1\n> Satir 2\n"), "got:\n{}", md);
+        assert!(md.contains("> [!info]\n> Bilgi 1\n> Bilgi 2\n"), "got:\n{}", md);
+
+        let parsed = parse_markdown(&md);
+        assert_eq!(parsed.children.len(), 2);
+        assert_eq!(parsed.children[0].block_type, BlockType::Quote);
+        assert_eq!(parsed.children[0].content, "Satir 1\nSatir 2");
+        assert_eq!(parsed.children[1].block_type, BlockType::Callout);
+        assert_eq!(parsed.children[1].content, "Bilgi 1\nBilgi 2");
     }
 }

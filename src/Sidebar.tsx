@@ -173,9 +173,9 @@ const FileTreeNode = memo(({
       {/* Render children */}
       {isOpen && node.children && (
         <div className="folder-children">
-          {node.children.map((child: FileNode, i: number) => (
+          {node.children.map((child: FileNode) => (
             <FileTreeNode
-              key={i}
+              key={child.path}
               node={child}
               level={level + 1}
               selectedFile={selectedFile}
@@ -300,9 +300,9 @@ export const Sidebar = memo(({
 
       {/* File list (Root level nodes) */}
       <div className="file-list">
-        {files.map((node, i) => (
+        {files.map((node) => (
           <FileTreeNode
-            key={i}
+            key={node.path}
             node={node}
             level={0}
             selectedFile={selectedFile}

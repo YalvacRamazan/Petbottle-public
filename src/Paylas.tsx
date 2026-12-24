@@ -3,6 +3,7 @@ import { Share2, ShieldAlert, CheckCircle2, Copy, Trash2, Smartphone, Monitor } 
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { readFile, writeFile } from '@tauri-apps/plugin-fs';
 import * as signalR from '@microsoft/signalr';
+import { waitForBufferDrain } from './utils/editorHelpers';
 
 // Güvenli formatların Hex (Magic Number) başlangıç değerleri
 const SAFE_FORMATS: Record<string, string> = {
@@ -35,12 +36,26 @@ export const Paylas: React.FC = () => {
   const receivingFileMeta = useRef<{ name: string; size: number; received: number } | null>(null);
   const receivedChunks = useRef<Uint8Array[]>([]);
 
+  const peerIdRef = useRef(peerId);
+  const connectionIdRef = useRef(connectionId);
+  peerIdRef.current = peerId;
+  connectionIdRef.current = connectionId;
+
+  const resetReceiveBuffers = () => {
+    receivingFileMeta.current = null;
+    receivedChunks.current = [];
+  };
+
   // SignalR Bağlantısı referansı
   const hubConnection = useRef<signalR.HubConnection | null>(null);
 
   useEffect(() => {
-    // Component Unmount olduğunda bağlantıyı temizle
+    // Component Unmount olduğunda bağlantıyı ve tamponları temizle
     return () => {
+      resetReceiveBuffers();
+      if (dataChannel.current) {
+        dataChannel.current.close();
+      }
       if (peerConnection.current) {
         peerConnection.current.close();
       }
@@ -62,13 +77,16 @@ export const Paylas: React.FC = () => {
       .withAutomaticReconnect()
       .build();
 
-    conn.on("ReceiveOffer", async (offer, _senderId) => {
+    conn.on("ReceiveOffer", async (offer, senderId) => {
        addLog(`Teklif (Offer) alındı...`);
        await peerConnection.current?.setRemoteDescription(new RTCSessionDescription(offer));
        const answer = await peerConnection.current?.createAnswer();
        if (answer) {
          await peerConnection.current?.setLocalDescription(answer);
-         await conn.invoke("SendAnswer", peerId, answer);
+         const targetId = senderId || peerIdRef.current || connectionIdRef.current;
+         if (targetId) {
+           await conn.invoke("SendAnswer", targetId, answer);
+         }
        }
     });
 
@@ -97,6 +115,7 @@ export const Paylas: React.FC = () => {
     
     channel.onopen = () => addLog('WebRTC Veri Kanalı Açıldı! Güvenli Aktarım Hazır.');
     channel.onclose = () => {
+        resetReceiveBuffers();
         addLog('WebRTC Kanalı Kapandı.');
         setStatus('Boşta');
     }
@@ -145,9 +164,8 @@ export const Paylas: React.FC = () => {
 
             if (!isSafe) {
                 addLog(`GÜVENLİK İHLALİ: Şüpheli dosya tipi tespit edildi (Hex: ${hexString}). Aktarım reddedildi!`);
+                resetReceiveBuffers();
                 channel.close();
-                receivingFileMeta.current = null;
-                receivedChunks.current = [];
                 return;
             }
         }
@@ -159,6 +177,7 @@ export const Paylas: React.FC = () => {
         // BUFFER OVERFLOW KORUMASI
         if (receivingFileMeta.current.received > receivingFileMeta.current.size || receivingFileMeta.current.received > MAX_FILE_SIZE) {
              addLog("GÜVENLİK İHLALİ: Beklenenden fazla veri alındı (Overflow). Aktarım iptal edildi!");
+             resetReceiveBuffers();
              channel.close();
              return;
         }
@@ -183,8 +202,7 @@ export const Paylas: React.FC = () => {
             });
 
             // State Sıfırla
-            receivingFileMeta.current = null;
-            receivedChunks.current = [];
+            resetReceiveBuffers();
         }
       }
     };
@@ -293,25 +311,23 @@ export const Paylas: React.FC = () => {
 
             const sendChunks = async () => {
                 while (offset < fileData.byteLength) {
-                    if (dataChannel.current && dataChannel.current.readyState === 'open') {
-                        const chunk = fileData.slice(offset, offset + CHUNK_SIZE);
-                        dataChannel.current.send(chunk);
-                        offset += CHUNK_SIZE;
-
-                        // BufferedAmount engelleme mekanizması
-                        if (dataChannel.current.bufferedAmount > 2 * 1024 * 1024) { // Eğer bufferda 2MB veri varsa bekle
-                           await new Promise(r => {
-                              const check = setInterval(() => {
-                                 if (dataChannel.current && dataChannel.current.bufferedAmount < 1024 * 1024) {
-                                    clearInterval(check);
-                                    r(null);
-                                 }
-                              }, 20);
-                           });
-                        }
-                    } else {
+                    const channel = dataChannel.current;
+                    if (!channel || channel.readyState !== 'open') {
                         addLog('Bağlantı koptu, transfer iptal ediliyor.');
                         break;
+                    }
+
+                    const chunk = fileData.slice(offset, offset + CHUNK_SIZE);
+                    channel.send(chunk);
+                    offset += CHUNK_SIZE;
+
+                    // Event-driven backpressure (bağlantı kapanırsa sızdırmadan çıkar)
+                    if (channel.bufferedAmount > 2 * 1024 * 1024) {
+                        await waitForBufferDrain(channel);
+                        if (!dataChannel.current || dataChannel.current.readyState !== 'open') {
+                            addLog('Bağlantı koptu, transfer iptal ediliyor.');
+                            break;
+                        }
                     }
                 }
                 if (offset >= fileData.byteLength) addLog(`Transfer başarıyla tamamlandı: ${fileName}`);

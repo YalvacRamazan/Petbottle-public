@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, memo, useCallback } from "react";
 import { BlockTypeOption } from "../types";
 import { BLOCK_TYPES } from "../constants/blocks";
+import { stepCyclicIndex } from "../utils/editorHelpers";
 
 interface CommandPanelProps {
   isOpen: boolean;
@@ -43,8 +44,9 @@ export const CommandPanel = memo(({ isOpen, position, onSelect, onClose }: Comma
       switch (e.key) {
         case "ArrowDown":
           e.preventDefault();
+          if (filteredTypes.length === 0) break;
           setSelectedIndex(prev => {
-            const newIndex = (prev + 1) % filteredTypes.length;
+            const newIndex = stepCyclicIndex(prev, filteredTypes.length, 1);
             // Sonraki tick'te scroll
             requestAnimationFrame(() => scrollSelectedIntoView(newIndex));
             return newIndex;
@@ -52,8 +54,9 @@ export const CommandPanel = memo(({ isOpen, position, onSelect, onClose }: Comma
           break;
         case "ArrowUp":
           e.preventDefault();
+          if (filteredTypes.length === 0) break;
           setSelectedIndex(prev => {
-            const newIndex = (prev - 1 + filteredTypes.length) % filteredTypes.length;
+            const newIndex = stepCyclicIndex(prev, filteredTypes.length, -1);
             requestAnimationFrame(() => scrollSelectedIntoView(newIndex));
             return newIndex;
           });

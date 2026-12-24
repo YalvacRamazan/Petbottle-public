@@ -8,50 +8,101 @@ marked.setOptions({
   breaks: false,
 });
 
+const CALLOUT_MARKER_REGEX =
+  /^\s*\[!(?:NOTE|INFO|TIP|WARNING)\](?:[ \t]*\r?\n?|[ \t]+|$)/i;
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+export interface MarkdownToHtmlOptions {
+  parseDom?: (html: string) => Document;
+  sanitize?: (html: string) => string;
+}
+
 /**
  * Converts a Markdown string into sanitized HTML compatible with Tiptap nodes
  * (including TaskList, Callout, Toggle, and fenced CodeBlock languages).
  */
-export function markdownToHtml(markdown: string): string {
+export function markdownToHtml(
+  markdown: string,
+  options?: MarkdownToHtmlOptions
+): string {
   if (!markdown || markdown.trim() === "") {
     return "<p></p>";
   }
 
-  // Convert GitHub-style callouts (> [!NOTE] / > [!INFO]) into callout divs before parsing
-  const preprocessed = markdown.replace(
-    /^> \[!(?:NOTE|INFO|TIP|WARNING)\]\s*\n((?:> ?.*(?:\n|$))*)/gm,
-    (_match, body: string) => {
-      const inner = body
-        .split("\n")
-        .map((line) => line.replace(/^> ?/, ""))
-        .join("\n")
-        .trim();
-      const innerHtml = marked.parse(inner, { async: false }) as string;
-      return `<div data-type="callout">${innerHtml}</div>\n\n`;
-    }
-  );
+  const rawHtml = marked.parse(markdown, { async: false }) as string;
 
-  const rawHtml = marked.parse(preprocessed, { async: false }) as string;
+  const parseDom =
+    options?.parseDom ??
+    ((html: string) => new DOMParser().parseFromString(html, "text/html"));
+  const doc = parseDom(rawHtml);
+
+  // Convert GitHub-style callouts (> [!NOTE] / > [!INFO] / > [!TIP] / > [!WARNING])
+  // on the parsed DOM so fenced code blocks containing alert syntax stay untouched.
+  Array.from(doc.querySelectorAll("blockquote")).forEach((blockquote) => {
+    const firstChild = blockquote.firstElementChild;
+    if (!firstChild || firstChild.tagName !== "P") return;
+
+    const firstText = firstChild.textContent || "";
+    if (!CALLOUT_MARKER_REGEX.test(firstText)) return;
+
+    const strippedHtml = firstChild.innerHTML.replace(CALLOUT_MARKER_REGEX, "");
+    if (strippedHtml.trim() === "") {
+      firstChild.remove();
+    } else {
+      firstChild.innerHTML = strippedHtml.trimStart();
+    }
+
+    const calloutDiv = doc.createElement("div");
+    calloutDiv.setAttribute("data-type", "callout");
+    while (blockquote.firstChild) {
+      calloutDiv.appendChild(blockquote.firstChild);
+    }
+    if (!calloutDiv.innerHTML.trim()) {
+      calloutDiv.innerHTML = "<p></p>";
+    }
+    blockquote.parentNode?.replaceChild(calloutDiv, blockquote);
+  });
 
   // Transform marked's GFM task lists into Tiptap's TaskList / TaskItem HTML structure
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(rawHtml, "text/html");
-
-  doc.querySelectorAll("ul").forEach((ul) => {
+  Array.from(doc.querySelectorAll("ul")).forEach((ul) => {
     const items = Array.from(ul.children).filter(
       (el) => el.tagName === "LI"
     ) as HTMLLIElement[];
-    const hasCheckboxes = items.some((li) =>
-      li.querySelector(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]')
-    );
 
+    const findDirectCheckbox = (li: HTMLLIElement): HTMLInputElement | null => {
+      for (const child of Array.from(li.children)) {
+        if (
+          child.tagName === "INPUT" &&
+          child.getAttribute("type") === "checkbox"
+        ) {
+          return child as HTMLInputElement;
+        }
+        if (child.tagName === "P") {
+          for (const nested of Array.from(child.children)) {
+            if (
+              nested.tagName === "INPUT" &&
+              nested.getAttribute("type") === "checkbox"
+            ) {
+              return nested as HTMLInputElement;
+            }
+          }
+        }
+      }
+      return null;
+    };
+
+    const hasCheckboxes = items.some((li) => findDirectCheckbox(li) !== null);
     if (!hasCheckboxes) return;
 
     ul.setAttribute("data-type", "taskList");
     items.forEach((li) => {
-      const checkbox = li.querySelector(
-        ':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]'
-      ) as HTMLInputElement | null;
+      const checkbox = findDirectCheckbox(li);
       if (!checkbox) return;
 
       const isChecked = checkbox.hasAttribute("checked");
@@ -68,26 +119,31 @@ export function markdownToHtml(markdown: string): string {
   });
 
   // Normalize <details> into Tiptap toggle node markup
-  doc.querySelectorAll("details").forEach((details) => {
+  Array.from(doc.querySelectorAll("details")).forEach((details) => {
     details.setAttribute("data-type", "toggle");
   });
 
-  const sanitized = DOMPurify.sanitize(doc.body.innerHTML, {
-    ADD_TAGS: ["details", "summary", "input", "mark"],
-    ADD_ATTR: [
-      "data-type",
-      "data-checked",
-      "data-language",
-      "open",
-      "type",
-      "checked",
-      "class",
-      "target",
-      "rel",
-    ],
-    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):)/i,
-    FORBID_ATTR: ["onclick", "onerror", "onload", "onmouseover"],
-  });
+  const sanitize =
+    options?.sanitize ??
+    ((html: string) =>
+      DOMPurify.sanitize(html, {
+        ADD_TAGS: ["details", "summary", "input", "mark"],
+        ADD_ATTR: [
+          "data-type",
+          "data-checked",
+          "data-language",
+          "open",
+          "type",
+          "checked",
+          "class",
+          "target",
+          "rel",
+        ],
+        ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):)/i,
+        FORBID_ATTR: ["onclick", "onerror", "onload", "onmouseover"],
+      }));
+
+  const sanitized = sanitize(doc.body.innerHTML);
 
   return sanitized || "<p></p>";
 }
@@ -140,20 +196,28 @@ function createTurndownService(): TurndownService {
     },
   });
 
+  // Suppress summary text inside toggle body; tiptapToggle rule emits it escaped
+  service.addRule("tiptapToggleSummary", {
+    filter: (node) =>
+      node.nodeName === "SUMMARY" &&
+      (node.parentElement?.nodeName === "DETAILS" ||
+        node.parentElement?.getAttribute("data-type") === "toggle"),
+    replacement: () => "",
+  });
+
   // Tiptap Toggle -> <details><summary>...</summary>...</details>
   service.addRule("tiptapToggle", {
     filter: (node) =>
       node.nodeName === "DETAILS" ||
       (node.nodeName === "DIV" &&
         (node as HTMLElement).getAttribute("data-type") === "toggle"),
-    replacement: (_content, node) => {
+    replacement: (content, node) => {
       const el = node as HTMLElement;
-      const summaryEl = el.querySelector("summary");
-      const title = summaryEl?.textContent?.trim() || "Açılır Blok";
-
-      const clone = el.cloneNode(true) as HTMLElement;
-      clone.querySelector("summary")?.remove();
-      const bodyMd = service.turndown(clone.innerHTML).trim();
+      const summaryEl = Array.from(el.children).find(
+        (child) => child.nodeName === "SUMMARY"
+      );
+      const title = escapeHtml(summaryEl?.textContent?.trim() || "Açılır Blok");
+      const bodyMd = content.trim();
 
       return `\n<details>\n<summary>${title}</summary>\n\n${bodyMd}\n</details>\n\n`;
     },

@@ -40,6 +40,7 @@ function App() {
   const [fileLoadKey, setFileLoadKey] = useState(0);
   const [isDirty, setIsDirty] = useState(false);
   const currentMarkdownRef = useRef("");
+  const flushEditorMarkdownRef = useRef<(() => string) | null>(null);
 
   // UI State
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -177,14 +178,16 @@ function App() {
     initApp();
   }, [loadWorkspace, showToastMessage]);
 
-  const getFiles = useCallback(async () => {
-    if (!path) return;
+  const getFiles = useCallback(async (): Promise<FileNode[]> => {
+    if (!path) return [];
     try {
       const result = await invoke<FileNode[]>("list_files", { path });
       setFiles(result);
       localStorage.setItem("petbottle_last_directory", path);
+      return result;
     } catch (error) {
       console.error("Hata: ", error);
+      return [];
     }
   }, [path]);
 
@@ -212,9 +215,12 @@ function App() {
       try {
         // Save pending changes before switching to another file
         if (selectedFile && selectedFile !== file && isDirty) {
+          const pendingContent = flushEditorMarkdownRef.current
+            ? flushEditorMarkdownRef.current()
+            : currentMarkdownRef.current;
           await invoke("save_file_content", {
             path: selectedFile,
-            content: currentMarkdownRef.current,
+            content: pendingContent,
           });
         }
 
@@ -246,31 +252,36 @@ function App() {
           filename: filename.trim(),
         });
 
-        const sep = dirPath.endsWith("/") || dirPath.endsWith("\\") ? "" : "/";
-        const fullPath = `${dirPath}${sep}${createdName}`;
-
-        const newNode: FileNode = { name: createdName, path: fullPath, is_dir: false };
-        setFiles((prev) => {
-          const addToTree = (nodes: FileNode[]): FileNode[] =>
-            nodes.map((n) => {
-              if (n.is_dir && n.path === dirPath) {
-                return { ...n, children: [...(n.children || []), newNode] };
+        const updatedTree = await getFiles();
+        const findCreatedPath = (nodes: FileNode[]): string | null => {
+          for (const node of nodes) {
+            if (!node.is_dir && node.name === createdName) {
+              const sepIdx = Math.max(node.path.lastIndexOf("/"), node.path.lastIndexOf("\\"));
+              const nodeDir = sepIdx >= 0 ? node.path.slice(0, sepIdx) : "";
+              if (nodeDir === dirPath.replace(/[/\\]+$/, "")) {
+                return node.path;
               }
-              if (n.children) return { ...n, children: addToTree(n.children) };
-              return n;
-            });
-          return dirPath === path ? [...prev, newNode] : addToTree(prev);
-        });
+            }
+            if (node.children) {
+              const nested = findCreatedPath(node.children);
+              if (nested) return nested;
+            }
+          }
+          return null;
+        };
+
+        const sep = dirPath.includes("\\") ? "\\" : "/";
+        const trimmedDir = dirPath.replace(/[/\\]+$/, "");
+        const fullPath = findCreatedPath(updatedTree) ?? `${trimmedDir}${sep}${createdName}`;
 
         showToastMessage(`"${createdName}" oluşturuldu`, "success");
         await openFile(fullPath);
-        getFiles();
       } catch (error) {
         console.error("Dosya olusturulamadi:", error);
         showToastMessage("Dosya oluşturulamadı: " + error, "error");
       }
     },
-    [path, openFile, getFiles, showToastMessage]
+    [openFile, getFiles, showToastMessage]
   );
 
   const deleteFile = useCallback(
@@ -278,19 +289,8 @@ function App() {
       if (!dirPath || !filename) return;
 
       try {
-        setFiles((prev) => {
-          const removeNode = (nodes: FileNode[], targetPath: string): FileNode[] =>
-            nodes
-              .filter((n) => n.path !== targetPath)
-              .map((n) => ({
-                ...n,
-                children: n.children ? removeNode(n.children, targetPath) : undefined,
-              }));
-          return removeNode(prev, fullPath);
-        });
-
         await invoke("delete_file", { directory: dirPath, filename });
-        getFiles();
+        await getFiles();
 
         if (selectedFile === fullPath) {
           setSelectedFile(null);
@@ -303,7 +303,6 @@ function App() {
       } catch (error) {
         console.error("Dosya silinemedi:", error);
         showToastMessage("Dosya silinemedi: " + error, "error");
-        getFiles();
       }
     },
     [selectedFile, getFiles, showToastMessage]
@@ -322,63 +321,27 @@ function App() {
           dirname: dirname.trim(),
         });
 
-        const sep = dirPath.endsWith("/") || dirPath.endsWith("\\") ? "" : "/";
-        const fullPath = `${dirPath}${sep}${newDirName}`;
-
-        const newNode: FileNode = {
-          name: newDirName,
-          path: fullPath,
-          is_dir: true,
-          children: [],
-        };
-        setFiles((prev) => {
-          const addToTree = (nodes: FileNode[]): FileNode[] =>
-            nodes.map((n) => {
-              if (n.is_dir && n.path === dirPath) {
-                return { ...n, children: [newNode, ...(n.children || [])] };
-              }
-              if (n.children) return { ...n, children: addToTree(n.children) };
-              return n;
-            });
-          return dirPath === path ? [newNode, ...prev] : addToTree(prev);
-        });
-
+        await getFiles();
         showToastMessage(`Klasör "${newDirName}" oluşturuldu`, "success");
-        getFiles();
       } catch (error) {
         console.error("Klasör olusturulamadi:", error);
         showToastMessage("Klasör oluşturulamadı: " + error, "error");
       }
     },
-    [path, getFiles, showToastMessage]
+    [getFiles, showToastMessage]
   );
 
   const deleteDirectory = useCallback(
     async (dirPath: string, dirname: string) => {
       if (!dirPath || !dirname) return;
 
-      const sep = dirPath.endsWith("/") || dirPath.endsWith("\\") ? "" : "/";
-      const fullDirName = `${dirPath}${sep}${dirname}`;
-
       try {
-        setFiles((prev) => {
-          const removeNode = (nodes: FileNode[], targetPath: string): FileNode[] =>
-            nodes
-              .filter((n) => n.path !== targetPath)
-              .map((n) => ({
-                ...n,
-                children: n.children ? removeNode(n.children, targetPath) : undefined,
-              }));
-          return removeNode(prev, fullDirName);
-        });
-
         await invoke("delete_directory", { directory: dirPath, dirname });
-        getFiles();
+        await getFiles();
         showToastMessage(`Klasör "${dirname}" silindi`, "success");
       } catch (error) {
         console.error("Klasör silinemedi:", error);
         showToastMessage("Klasör silinemedi: " + error, "error");
-        getFiles();
       }
     },
     [getFiles, showToastMessage]
@@ -393,13 +356,19 @@ function App() {
       if (!selectedFile) return;
 
       const contentToSave =
-        overrideMarkdown !== undefined ? overrideMarkdown : currentMarkdownRef.current;
+        overrideMarkdown !== undefined
+          ? overrideMarkdown
+          : flushEditorMarkdownRef.current
+            ? flushEditorMarkdownRef.current()
+            : currentMarkdownRef.current;
 
       try {
         await invoke("save_file_content", {
           path: selectedFile,
           content: contentToSave,
         });
+        currentMarkdownRef.current = contentToSave;
+        setLoadedMarkdown(contentToSave);
         setIsDirty(false);
         showToastMessage("Kaydedildi ✓", "success");
       } catch (error) {
@@ -409,6 +378,10 @@ function App() {
     },
     [selectedFile, showToastMessage]
   );
+
+  const handleEditorDirty = useCallback(() => {
+    setIsDirty(true);
+  }, []);
 
   const handleMarkdownChange = useCallback((markdown: string) => {
     currentMarkdownRef.current = markdown;
@@ -502,7 +475,18 @@ function App() {
           <button
             className={`btn btn-sm ${activeTab === "share" ? "btn-primary" : "btn-secondary"}`}
             style={{ display: "flex", gap: "6px" }}
-            onClick={() => setActiveTab(activeTab === "editor" ? "share" : "editor")}
+            onClick={() => {
+              if (activeTab === "editor") {
+                const flushed = flushEditorMarkdownRef.current
+                  ? flushEditorMarkdownRef.current()
+                  : currentMarkdownRef.current;
+                currentMarkdownRef.current = flushed;
+                setLoadedMarkdown(flushed);
+                setActiveTab("share");
+              } else {
+                setActiveTab("editor");
+              }
+            }}
           >
             <Share2 size={16} />
             Share
@@ -525,6 +509,8 @@ function App() {
                 fileKey={`${selectedFile}-${fileLoadKey}`}
                 initialMarkdown={loadedMarkdown}
                 onMarkdownChange={handleMarkdownChange}
+                onDirty={handleEditorDirty}
+                flushMarkdownRef={flushEditorMarkdownRef}
                 onSave={saveFile}
               />
             </div>
