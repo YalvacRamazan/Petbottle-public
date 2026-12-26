@@ -107,6 +107,10 @@ impl DocumentState {
 
     // Redo
     pub fn redo(&mut self) -> Option<Vec<Block>> {
+        // Undo sonrasi snapshot edilmemis duzenleme varsa yeni dal baslatir;
+        // aksi halde redo bu duzenlemenin uzerine eski durumu yazar.
+        self.flush_pending_snapshot();
+
         // En sona geldiysek, ileri alinacak bir sey yok
         if self.history_index >= self.history.len() - 1 {
             return None;
@@ -727,6 +731,25 @@ mod tests {
         let result = state.redo();
         assert!(result.is_some());
         assert_eq!(state.blocks[0].content, "Degisiklik 3");
+    }
+
+    #[test]
+    fn test_redo_does_not_discard_unsnapshotted_edit_after_undo() {
+        let blocks = vec![Block::paragraph("A")];
+        let id = blocks[0].id.clone();
+        let mut state = DocumentState::new("doc_1", "/test.md", blocks);
+
+        state.update_block(&id, "B");
+        state.save_content_snapshot();
+        assert!(state.undo().is_some());
+        assert_eq!(state.blocks[0].content, "A");
+
+        // Undo sonrasi yeni duzenleme (henuz snapshot alinmamis)
+        state.update_block(&id, "C");
+
+        // Yeni dal basladigi icin redo yapilacak bir sey olmamali ve "C" korunmali
+        assert!(state.redo().is_none());
+        assert_eq!(state.blocks[0].content, "C");
     }
 
     #[test]

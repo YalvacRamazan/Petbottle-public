@@ -192,9 +192,14 @@ export const TiptapEditor = ({
     };
   }, [flushMarkdownRef, flushMarkdown]);
 
-  // Reset refs when fileKey changes; flush any pending edits on cleanup
+  // Reset refs when fileKey changes; flush any pending edits on cleanup.
+  // initialMarkdown is intentionally NOT a dependency: the parent updates it after
+  // every save, and re-running this effect would wipe edits typed during the save
+  // (hasPendingChangesRef=false + stale latestMarkdownRef -> next save writes old text).
+  const initialMarkdownRef = useRef(initialMarkdown);
+  initialMarkdownRef.current = initialMarkdown;
   useEffect(() => {
-    latestMarkdownRef.current = initialMarkdown;
+    latestMarkdownRef.current = initialMarkdownRef.current;
     hasPendingChangesRef.current = false;
     slashPosRef.current = null;
     setCommandPanelOpen(false);
@@ -211,7 +216,7 @@ export const TiptapEditor = ({
         onMarkdownChangeRef.current(md);
       }
     };
-  }, [fileKey, initialMarkdown]);
+  }, [fileKey]);
 
   const handleSelectCommand = useCallback(
     (option: BlockTypeOption) => {

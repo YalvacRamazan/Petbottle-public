@@ -191,6 +191,21 @@ function App() {
     }
   }, [path]);
 
+  // Persist unsaved edits of the currently open file (before switching file/workspace).
+  // Throws if saving fails so callers can abort instead of discarding edits.
+  const savePendingChanges = useCallback(async () => {
+    if (!selectedFile || !isDirty) return;
+    const pendingContent = flushEditorMarkdownRef.current
+      ? flushEditorMarkdownRef.current()
+      : currentMarkdownRef.current;
+    await invoke("save_file_content", {
+      path: selectedFile,
+      content: pendingContent,
+    });
+    currentMarkdownRef.current = pendingContent;
+    setIsDirty(false);
+  }, [selectedFile, isDirty]);
+
   const handleChangeWorkspace = async () => {
     try {
       const startPath = await desktopDir();
@@ -202,6 +217,7 @@ function App() {
       });
 
       if (selected && typeof selected === "string") {
+        await savePendingChanges();
         await loadWorkspace(selected);
       }
     } catch (error) {
@@ -212,17 +228,16 @@ function App() {
 
   const openFile = useCallback(
     async (file: string) => {
+      // Re-clicking the open file must not reload it from disk: that would
+      // recreate the editor and silently discard unsaved edits.
+      if (file === selectedFile) {
+        setActiveTab("editor");
+        return;
+      }
+
       try {
         // Save pending changes before switching to another file
-        if (selectedFile && selectedFile !== file && isDirty) {
-          const pendingContent = flushEditorMarkdownRef.current
-            ? flushEditorMarkdownRef.current()
-            : currentMarkdownRef.current;
-          await invoke("save_file_content", {
-            path: selectedFile,
-            content: pendingContent,
-          });
-        }
+        await savePendingChanges();
 
         const content = await invoke<string>("read_file_content", { path: file });
         currentMarkdownRef.current = content;
@@ -236,7 +251,7 @@ function App() {
         showToastMessage("Dosya açılamadı: " + error, "error");
       }
     },
-    [selectedFile, isDirty, showToastMessage]
+    [selectedFile, savePendingChanges, showToastMessage]
   );
 
   const createFile = useCallback(
@@ -338,13 +353,28 @@ function App() {
       try {
         await invoke("delete_directory", { directory: dirPath, dirname });
         await getFiles();
+
+        // The open file lived inside the deleted folder: drop it, otherwise every
+        // later file switch tries to save into a missing path and fails.
+        const sep = dirPath.includes("\\") ? "\\" : "/";
+        const deletedDir = `${dirPath.replace(/[/\\]+$/, "")}${sep}${dirname}`;
+        if (
+          selectedFile &&
+          (selectedFile.startsWith(`${deletedDir}/`) || selectedFile.startsWith(`${deletedDir}\\`))
+        ) {
+          setSelectedFile(null);
+          setLoadedMarkdown("");
+          currentMarkdownRef.current = "";
+          setIsDirty(false);
+        }
+
         showToastMessage(`Klasör "${dirname}" silindi`, "success");
       } catch (error) {
         console.error("Klasör silinemedi:", error);
         showToastMessage("Klasör silinemedi: " + error, "error");
       }
     },
-    [getFiles, showToastMessage]
+    [selectedFile, getFiles, showToastMessage]
   );
 
   // ----------------------------------------------------------------------------
@@ -391,6 +421,8 @@ function App() {
   // Global Ctrl+S shortcut (when focus is outside editor)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // The editor already handled (and preventDefault-ed) Ctrl+S; avoid a double save.
+      if (e.defaultPrevented) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         saveFile();

@@ -48,6 +48,18 @@ test("htmlToMarkdown escapes toggle summary HTML and serializes nested toggles",
   );
 });
 
+test("htmlToMarkdown keeps code blocks containing ``` intact (round trip)", () => {
+  const code = "before\n```\ninside\n```\nafter";
+  const md = htmlToMarkdown(
+    `<pre><code class="language-markdown">${code}</code></pre>`
+  );
+  const html = markdownToHtml(md, { parseDom, sanitize: (h: string) => h });
+  const doc = parseDom(html);
+  const codeEls = doc.querySelectorAll("pre code");
+  assert.equal(codeEls.length, 1, `expected a single code block in:\n${md}`);
+  assert.equal(codeEls[0].textContent?.replace(/\n$/, ""), code);
+});
+
 test("stepCyclicIndex handles empty lists without NaN and wraps properly", () => {
   assert.equal(stepCyclicIndex(0, 0, 1), 0);
   assert.equal(stepCyclicIndex(0, 0, -1), 0);

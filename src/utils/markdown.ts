@@ -236,7 +236,14 @@ function createTurndownService(): TurndownService {
       const rawLang = langMatch ? langMatch[1] : "";
       const lang = rawLang === "plaintext" || rawLang === "text" ? "" : rawLang;
       const code = codeEl.textContent || "";
-      return `\n\`\`\`${lang}\n${code.replace(/\n$/, "")}\n\`\`\`\n\n`;
+      // Fence must be longer than any backtick run inside the code, otherwise
+      // an inner ``` closes the block early and corrupts the document.
+      const longestRun = (code.match(/`+/g) ?? []).reduce(
+        (max, run) => Math.max(max, run.length),
+        0
+      );
+      const fence = "`".repeat(Math.max(3, longestRun + 1));
+      return `\n${fence}${lang}\n${code.replace(/\n$/, "")}\n${fence}\n\n`;
     },
   });
 

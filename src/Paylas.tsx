@@ -126,16 +126,24 @@ export const Paylas: React.FC = () => {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'file-meta') {
-             // DOSYA BOYUT SINIRI KONTROLÜ (SECURITY.MD)
-             if (msg.size > MAX_FILE_SIZE) {
-                 addLog(`GÜVENLİK İHLALİ: Dosya boyutu limiti aştı! (${msg.size} > ${MAX_FILE_SIZE}). Kanal kapatılıyor.`);
+             const size = msg.size;
+             if (!Number.isSafeInteger(size) || size <= 0) {
+                 addLog('GÜVENLİK İHLALİ: Geçersiz dosya boyutu bildirildi. Kanal kapatılıyor.');
                  channel.close();
                  return;
              }
-             receivingFileMeta.current = { name: msg.name, size: msg.size, received: 0 };
+             // DOSYA BOYUT SINIRI KONTROLÜ (SECURITY.MD)
+             if (size > MAX_FILE_SIZE) {
+                 addLog(`GÜVENLİK İHLALİ: Dosya boyutu limiti aştı! (${size} > ${MAX_FILE_SIZE}). Kanal kapatılıyor.`);
+                 channel.close();
+                 return;
+             }
+             // Karşı tarafın gönderdiği adı yol bileşenlerinden arındır (kaydetme diyaloğu için)
+             const name = String(msg.name ?? '').split(/[/\\]/).pop()?.replace(/^\.+/, '') || 'dosya';
+             receivingFileMeta.current = { name, size, received: 0 };
              receivedChunks.current = [];
-             setReceivedFile({ name: msg.name, size: msg.size, data: null });
-             addLog(`Dosya transferi başlatıldı: ${msg.name} (${(msg.size / 1024).toFixed(2)} KB)`);
+             setReceivedFile({ name, size, data: null });
+             addLog(`Dosya transferi başlatıldı: ${name} (${(size / 1024).toFixed(2)} KB)`);
           }
         } catch (e) {
           console.error("Bilinmeyen mesaj formatı", e);
@@ -241,7 +249,9 @@ export const Paylas: React.FC = () => {
       
       try {
          await conn.invoke("SendOffer", mockId, offer);
-      } catch (e) { }
+      } catch (e) {
+         addLog(`Uyarı: Teklif (Offer) sinyal sunucusuna iletilemedi: ${e}`);
+      }
 
       setStatus('Bağlandı'); 
     } catch (err) {
@@ -333,7 +343,9 @@ export const Paylas: React.FC = () => {
                 if (offset >= fileData.byteLength) addLog(`Transfer başarıyla tamamlandı: ${fileName}`);
             };
             
-            sendChunks();
+            sendChunks().catch((err) => {
+                addLog(`Transfer sırasında hata: ${err}`);
+            });
         }
     } catch (err) {
         addLog(`Dosya okuma veya gönderme hatası: ${err}`);

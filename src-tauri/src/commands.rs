@@ -37,6 +37,8 @@ fn safe_roots() -> &'static [PathBuf] {
         .flatten()
         // Her güvenli kökü canonicalize et (Windows symlink/OneDrive sorunu için)
         .filter_map(|p| p.canonicalize().ok())
+        // Kok dizin ("/") guvenli kok sayilirsa tum dosya sistemi acilir
+        .filter(|p| p.parent().is_some())
         .collect()
     })
 }
@@ -87,6 +89,14 @@ fn atomic_write_str(target_path: &Path, content: &str) -> Result<(), String> {
 
 // Guvenlik: Izin verilen dizin kontrolu
 fn is_path_allowed(path: &Path) -> Result<(), String> {
+    // Kullanıcı klasörlerinden biri altında mı? (Önce kontrol edilir: Fedora
+    // Silverblue/Kinoite gibi sistemlerde home dizini /var/home altındadır.)
+    for root in safe_roots() {
+        if path.starts_with(root) {
+            return Ok(());
+        }
+    }
+
     // Linux/macOS: sistem dizinleri yasak
     #[cfg(not(target_os = "windows"))]
     {
@@ -99,13 +109,6 @@ fn is_path_allowed(path: &Path) -> Result<(), String> {
             if path.starts_with(prefix) {
                 return Err("Erişim Reddedildi: Sistem dizinlerine erişim yasaktır.".to_string());
             }
-        }
-    }
-
-    // Kullanıcı klasörlerinden biri altında mı?
-    for root in safe_roots() {
-        if path.starts_with(root) {
-            return Ok(());
         }
     }
 
@@ -166,11 +169,11 @@ fn build_file_tree(dir: &Path, allowed_base: &Path, depth: usize) -> Result<Vec<
     let mut nodes = Vec::new();
     let entries = fs::read_dir(dir).map_err(|_| "Dizin okunamadi".to_string())?;
 
-    for entry in entries {
-        let entry = entry.map_err(|_| "Dosya Listelenemedi".to_string())?;
-        let file_type = entry
-            .file_type()
-            .map_err(|_| "Dosya turu okunamadi".to_string())?;
+    // Tek bir okunamayan girdi/alt klasor tum agaci bozmasin: atla ve devam et
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
 
         // Sembolik link döngülerini ve izin verilen dizin dışına çıkışları engelle
         if file_type.is_symlink() {
@@ -185,12 +188,14 @@ fn build_file_tree(dir: &Path, allowed_base: &Path, depth: usize) -> Result<Vec<
         let file_name = entry.file_name().to_string_lossy().to_string();
 
         // Hidden files filter
-        if file_name.starts_with('.') || file_name == ".." {
+        if file_name.starts_with('.') {
             continue;
         }
 
         if file_type.is_dir() {
-            let children = build_file_tree(&path, allowed_base, depth + 1)?;
+            let Ok(children) = build_file_tree(&path, allowed_base, depth + 1) else {
+                continue;
+            };
             nodes.push(FileNode {
                 name: file_name,
                 path: path.to_string_lossy().to_string(),
@@ -529,6 +534,30 @@ mod tests {
         let nodes = result.expect("list_files should succeed without looping");
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].name, "note.md");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_list_files_skips_unreadable_subdirectory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp_dir = make_temp_dir();
+        fs::write(tmp_dir.join("note.md"), "# Note\n").unwrap();
+        let locked = tmp_dir.join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        // root kullanicisi izinleri yok sayar; o durumda test anlamsiz
+        let unreadable = fs::read_dir(&locked).is_err();
+
+        let result = list_files(tmp_dir.to_string_lossy().to_string());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        if unreadable {
+            let nodes = result.expect("okunamayan alt klasor tum agaci bozmamali");
+            assert!(nodes.iter().any(|n| n.name == "note.md"));
+        }
     }
 
     #[test]
