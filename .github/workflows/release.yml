@@ -24,22 +24,26 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.meta.outputs.version }}
-      short_sha: ${{ steps.meta.outputs.short_sha }}
+      app_version: ${{ steps.meta.outputs.app_version }}
+      pkgver: ${{ steps.meta.outputs.pkgver }}
       tag_name: ${{ steps.meta.outputs.tag_name }}
       release_name: ${{ steps.meta.outputs.release_name }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Compute release tag
         id: meta
         run: |
-          VERSION=$(node -p "require('./package.json').version")
+          APP_VERSION=$(node -p "require('./package.json').version")
+          REV_COUNT=$(git rev-list --count HEAD)
           SHORT_SHA="${GITHUB_SHA::7}"
-          TAG="v${VERSION}-${SHORT_SHA}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          PKGVER="${APP_VERSION}.r${REV_COUNT}.g${SHORT_SHA}"
+          TAG="v${PKGVER}"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "pkgver=${PKGVER}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
           echo "release_name=PetBottle ${TAG}" >> "$GITHUB_OUTPUT"
 
@@ -123,14 +127,13 @@ jobs:
       - name: Download release assets and compute SHA-256 checksums
         id: sums
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
           TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
         run: |
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
 
-          DEB_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/petbottle_${VERSION}_amd64.deb"
+          DEB_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/petbottle_${APP_VERSION}_amd64.deb"
           LICENSE_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG_NAME}/LICENSE"
           NOTICE_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG_NAME}/NOTICE"
 
@@ -144,13 +147,14 @@ jobs:
 
       - name: Update distribution/arch/PKGBUILD
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+          PKGVER: ${{ needs.prepare.outputs.pkgver }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
           DEB_SHA: ${{ steps.sums.outputs.deb_sha }}
           LICENSE_SHA: ${{ steps.sums.outputs.license_sha }}
           NOTICE_SHA: ${{ steps.sums.outputs.notice_sha }}
         run: |
-          bash ./scripts/update-pkgbuild.sh "$VERSION" "$SHORT_SHA" "$DEB_SHA" "$LICENSE_SHA" "$NOTICE_SHA"
+          bash ./scripts/update-pkgbuild.sh "$APP_VERSION" "$PKGVER" "$TAG_NAME" "$DEB_SHA" "$LICENSE_SHA" "$NOTICE_SHA"
 
       - name: Commit and push updated PKGBUILD
         env:
