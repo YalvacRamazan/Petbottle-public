@@ -24,6 +24,8 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     outputs:
+      version: ${{ steps.meta.outputs.version }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
       tag_name: ${{ steps.meta.outputs.tag_name }}
       release_name: ${{ steps.meta.outputs.release_name }}
     steps:
@@ -36,6 +38,8 @@ jobs:
           VERSION=$(node -p "require('./package.json').version")
           SHORT_SHA="${GITHUB_SHA::7}"
           TAG="v${VERSION}-${SHORT_SHA}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
           echo "release_name=PetBottle ${TAG}" >> "$GITHUB_OUTPUT"
 
@@ -104,3 +108,62 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+  update-pkgbuild:
+    needs: [prepare, release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download release assets and compute SHA-256 checksums
+        id: sums
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+        run: |
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          DEB_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/petbottle_${VERSION}_amd64.deb"
+          LICENSE_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG_NAME}/LICENSE"
+          NOTICE_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG_NAME}/NOTICE"
+
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors "$DEB_URL" -o "$TMP_DIR/petbottle.deb"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors "$LICENSE_URL" -o "$TMP_DIR/LICENSE"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors "$NOTICE_URL" -o "$TMP_DIR/NOTICE"
+
+          echo "deb_sha=$(sha256sum "$TMP_DIR/petbottle.deb" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "license_sha=$(sha256sum "$TMP_DIR/LICENSE" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "notice_sha=$(sha256sum "$TMP_DIR/NOTICE" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Update distribution/arch/PKGBUILD
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          DEB_SHA: ${{ steps.sums.outputs.deb_sha }}
+          LICENSE_SHA: ${{ steps.sums.outputs.license_sha }}
+          NOTICE_SHA: ${{ steps.sums.outputs.notice_sha }}
+        run: |
+          bash ./scripts/update-pkgbuild.sh "$VERSION" "$SHORT_SHA" "$DEB_SHA" "$LICENSE_SHA" "$NOTICE_SHA"
+
+      - name: Commit and push updated PKGBUILD
+        env:
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+        run: |
+          if git diff --quiet distribution/arch/PKGBUILD; then
+            echo "PKGBUILD already up to date."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add distribution/arch/PKGBUILD
+          git commit -m "chore(arch): update PKGBUILD for ${TAG_NAME} [skip ci]"
+          git pull --rebase origin main
+          git push origin main

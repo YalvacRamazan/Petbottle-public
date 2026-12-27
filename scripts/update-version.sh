@@ -22,9 +22,8 @@ echo "Updated src-tauri/tauri.conf.json"
 sed -i -E "s/version = \"[0-9]+\.[0-9]+\.[0-9]+\"/version = \"$NEW_VERSION\"/" src-tauri/Cargo.toml
 echo "Updated src-tauri/Cargo.toml"
 
-# 4. Update distribution/arch/PKGBUILD
-sed -i -E "s/pkgver=[0-9]+\.[0-9]+\.[0-9]+/pkgver=$NEW_VERSION/" distribution/arch/PKGBUILD
-echo "Updated distribution/arch/PKGBUILD"
+# 4. PKGBUILD is updated automatically by .github/workflows/release.yml after assets are uploaded
+echo "Note: distribution/arch/PKGBUILD will be updated automatically by the Release workflow."
 
 echo "Running npm install to update package-lock.json..."
 npm install > /dev/null 2>&1
