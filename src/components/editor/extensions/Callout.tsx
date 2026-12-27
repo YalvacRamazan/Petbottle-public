@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Node, mergeAttributes } from "@tiptap/core";
 import { ReactNodeViewRenderer, NodeViewWrapper, NodeViewContent } from "@tiptap/react";
 import { MessageSquare } from "lucide-react";
@@ -11,7 +12,7 @@ declare module "@tiptap/core" {
   }
 }
 
-const CalloutView = () => {
+const CalloutView = memo(() => {
   return (
     <NodeViewWrapper className="block-callout info" data-type="callout">
       <div className="callout-icon" contentEditable={false}>
@@ -20,7 +21,7 @@ const CalloutView = () => {
       <NodeViewContent className="callout-content" />
     </NodeViewWrapper>
   );
-};
+});
 
 export const Callout = Node.create({
   name: "callout",

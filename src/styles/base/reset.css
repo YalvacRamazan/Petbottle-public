@@ -12,14 +12,12 @@
 html,
 body {
   height: 100%;
-  scroll-behavior: smooth;
 }
 
 body {
   line-height: var(--line-height-base);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
 }
 
 img,
@@ -40,20 +38,9 @@ select {
 
 textarea {
   resize: vertical;
-  field-sizing: content;
-}
-
-h1,
-h2,
-h3,
-h4,
-h5,
-h6 {
-  text-wrap: balance;
 }
 
 p {
-  text-wrap: pretty;
   max-width: 70ch;
 }
 

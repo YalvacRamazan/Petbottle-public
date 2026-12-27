@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ExternalLink,
@@ -22,14 +22,16 @@ const MIN_ZOOM = 25;
 const MAX_ZOOM = 400;
 const ZOOM_STEP = 25;
 
-export const MediaPreview = ({ fileInfo, onOpenExternal }: MediaPreviewProps) => {
+export const MediaPreview = memo(({ fileInfo, onOpenExternal }: MediaPreviewProps) => {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number | "fit">("fit");
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
 
   useEffect(() => {
     setZoom("fit");
+    setNaturalSize(null);
     if (fileInfo.too_large) {
       setBlobUrl(null);
       setLoading(false);
@@ -66,6 +68,20 @@ export const MediaPreview = ({ fileInfo, onOpenExternal }: MediaPreviewProps) =>
     };
   }, [fileInfo.path, fileInfo.mime_type, fileInfo.too_large]);
 
+  const handleZoomIn = useCallback(() => {
+    setZoom((prev) => {
+      const current = prev === "fit" ? 100 : prev;
+      return Math.min(MAX_ZOOM, current + ZOOM_STEP);
+    });
+  }, []);
+
+  const handleZoomOut = useCallback(() => {
+    setZoom((prev) => {
+      const current = prev === "fit" ? 100 : prev;
+      return Math.max(MIN_ZOOM, current - ZOOM_STEP);
+    });
+  }, []);
+
   if (fileInfo.too_large) {
     return (
       <BinaryFileCard
@@ -75,20 +91,6 @@ export const MediaPreview = ({ fileInfo, onOpenExternal }: MediaPreviewProps) =>
       />
     );
   }
-
-  const handleZoomIn = () => {
-    setZoom((prev) => {
-      const current = prev === "fit" ? 100 : prev;
-      return Math.min(MAX_ZOOM, current + ZOOM_STEP);
-    });
-  };
-
-  const handleZoomOut = () => {
-    setZoom((prev) => {
-      const current = prev === "fit" ? 100 : prev;
-      return Math.max(MIN_ZOOM, current - ZOOM_STEP);
-    });
-  };
 
   return (
     <div className="media-preview-shell">
@@ -168,12 +170,33 @@ export const MediaPreview = ({ fileInfo, onOpenExternal }: MediaPreviewProps) =>
         )}
 
         {!loading && !error && blobUrl && fileInfo.category === "image" && (
-          <div className="media-image-stage">
+          <div className={`media-image-stage ${zoom === "fit" ? "is-fit" : "is-zoomed"}`}>
             <img
               src={blobUrl}
               alt={fileInfo.name}
               className={`media-image ${zoom === "fit" ? "is-fit" : ""}`}
-              style={zoom === "fit" ? undefined : { width: `${zoom}%`, maxWidth: "none" }}
+              style={
+                zoom === "fit"
+                  ? undefined
+                  : naturalSize && naturalSize.width > 0 && naturalSize.height > 0
+                    ? {
+                        width: `${Math.round((naturalSize.width * zoom) / 100)}px`,
+                        height: `${Math.round((naturalSize.height * zoom) / 100)}px`,
+                        maxWidth: "none",
+                        maxHeight: "none",
+                      }
+                    : {
+                        width: `${zoom}%`,
+                        maxWidth: "none",
+                        maxHeight: "none",
+                      }
+              }
+              onLoad={(e) => {
+                setNaturalSize({
+                  width: e.currentTarget.naturalWidth,
+                  height: e.currentTarget.naturalHeight,
+                });
+              }}
               onError={() =>
                 setError("Bu görsel biçimi uygulama içi görüntüleyici tarafından desteklenmiyor")
               }
@@ -221,4 +244,4 @@ export const MediaPreview = ({ fileInfo, onOpenExternal }: MediaPreviewProps) =>
       </div>
     </div>
   );
-};
+});

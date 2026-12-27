@@ -1,4 +1,5 @@
-[data-theme="dark"] {
+:root[data-theme="dark"],
+body[data-theme="dark"] {
   --bg-body: oklch(0.13 0.02 260);
   --bg-app: oklch(0.18 0.02 260);
   --bg-sidebar: oklch(0.15 0.02 260);

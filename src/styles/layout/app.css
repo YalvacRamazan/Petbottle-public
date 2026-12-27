@@ -1,18 +1,11 @@
 .app-container {
-  display: grid;
-  grid-template-columns: var(--sidebar-width) 1fr;
-  grid-template-rows: 100vh;
+  position: relative;
+  display: flex;
   height: 100vh;
   width: 100vw;
   overflow: hidden;
   background-color: var(--bg-app);
   color: var(--text-main);
-
-  transition: grid-template-columns var(--transition-smooth);
-}
-
-.app-container.sidebar-collapsed {
-  grid-template-columns: 0 1fr;
 }
 
 .main-content {
@@ -27,11 +20,4 @@
 
   scrollbar-width: thin;
   scrollbar-color: var(--border-subtle) transparent;
-}
-
-@media (max-width: 768px) {
-  .app-container {
-    display: block;
-    position: relative;
-  }
 }

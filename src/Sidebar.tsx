@@ -1,6 +1,7 @@
 import { useState, memo } from "react";
 import type { FileCategory, FileNode } from "./types";
 import { getDisplayFileName } from "./utils/fileTypes";
+import { SidebarResizeHandle } from "./components/layout/ResizeHandles";
 import {
   File,
   FileCode,
@@ -27,12 +28,15 @@ interface SidebarProps {
   deleteFile: (dirPath: string, filename: string, fullPath: string) => void;
   createDirectory: (dirPath: string, dirname: string) => void;
   deleteDirectory: (dirPath: string, dirname: string) => void;
-  showNewFileInput: boolean;
-  setShowNewFileInput: (show: boolean) => void;
-  newFileName: string;
-  setNewFileName: (name: string) => void;
   onClose: () => void;
   onConfirmDelete: (message: string, onConfirm: () => void) => void;
+  isOpen?: boolean;
+}
+
+function pathIsWithinDir(filePath: string | null, dirPath: string): boolean {
+  if (!filePath || !filePath.startsWith(dirPath)) return false;
+  const nextChar = filePath.charCodeAt(dirPath.length);
+  return nextChar === 47 || nextChar === 92; // '/' or '\\'
 }
 
 function renderFileIcon(category?: FileCategory | null) {
@@ -88,10 +92,101 @@ function renderFileIcon(category?: FileCategory | null) {
   }
 }
 
+// Isolated from Sidebar's file list and App so typing into "+ Yeni Öge" never re-renders the tree or editor
+const NewItemControls = memo(({
+  path,
+  createFile,
+  createDirectory,
+}: {
+  path: string;
+  createFile: (dirPath: string, filename: string) => void;
+  createDirectory: (dirPath: string, dirname: string) => void;
+}) => {
+  const [showInput, setShowInput] = useState(false);
+  const [newName, setNewName] = useState("");
+
+  if (!path) return null;
+
+  return (
+    <div className="sidebar-file-actions" style={{ display: "flex", gap: "4px", width: "100%" }}>
+      {showInput ? (
+        <div className="new-file-input-container" style={{ display: "flex", gap: "4px", width: "100%", minWidth: 0 }}>
+          <input
+            className="form-input"
+            style={{ flex: 1, minWidth: 0, fontSize: "12px", height: "26px", padding: "4px 8px" }}
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="not.md, veri.json..."
+            autoFocus
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && newName.trim()) {
+                createFile(path, newName);
+                setNewName("");
+                setShowInput(false);
+              } else if (e.key === "Escape") {
+                setNewName("");
+                setShowInput(false);
+              }
+            }}
+          />
+          <button
+            className="btn btn-icon btn-secondary"
+            style={{ width: "26px", height: "26px", padding: 0, flexShrink: 0 }}
+            title="Dosya Oluştur"
+            onClick={() => {
+              if (newName.trim()) {
+                createFile(path, newName);
+                setNewName("");
+                setShowInput(false);
+              }
+            }}
+          >
+            <FileText size={14} />
+          </button>
+          <button
+            className="btn btn-icon btn-secondary"
+            style={{ width: "26px", height: "26px", padding: 0, flexShrink: 0 }}
+            title="Klasör Oluştur"
+            onClick={() => {
+              if (newName.trim()) {
+                createDirectory(path, newName);
+                setNewName("");
+                setShowInput(false);
+              }
+            }}
+          >
+            <FolderPlus size={14} />
+          </button>
+          <button
+            className="btn btn-icon btn-danger"
+            style={{ width: "26px", height: "26px", padding: 0, flexShrink: 0 }}
+            onClick={() => {
+              setNewName("");
+              setShowInput(false);
+            }}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      ) : (
+        <button
+          className="btn btn-secondary"
+          style={{ flex: 1, fontSize: "12px", padding: "6px" }}
+          onClick={() => setShowInput(true)}
+        >
+          <FilePlus size={14} style={{ marginRight: "6px" }} />
+          + Yeni Öge
+        </button>
+      )}
+    </div>
+  );
+});
+
 const FileTreeNode = memo(({
   node,
   level,
-  selectedFile,
+  isSelected,
+  selectedFileInSubtree,
   openFile,
   createFile,
   deleteFile,
@@ -101,7 +196,8 @@ const FileTreeNode = memo(({
 }: {
   node: FileNode;
   level: number;
-  selectedFile: string | null;
+  isSelected: boolean;
+  selectedFileInSubtree: string | null;
   openFile: (file: string) => void;
   createFile: (dirPath: string, filename: string) => void;
   deleteFile: (dirPath: string, filename: string, fullPath: string) => void;
@@ -113,7 +209,6 @@ const FileTreeNode = memo(({
   const [showInputFor, setShowInputFor] = useState<"file" | "dir" | null>(null);
   const [inputValue, setInputValue] = useState("");
 
-  const isSelected = selectedFile === node.path;
   const paddingLeft = level * 12 + 12;
 
   if (!node.is_dir) {
@@ -200,14 +295,14 @@ const FileTreeNode = memo(({
       </div>
 
       {isOpen && showInputFor && (
-        <div className="new-file-input-container" style={{ paddingLeft: `${paddingLeft + 12}px`, marginTop: "4px", marginBottom: "4px", display: "flex", gap: "4px" }}>
+        <div className="new-file-input-container" style={{ paddingLeft: `${paddingLeft + 12}px`, marginTop: "4px", marginBottom: "4px", display: "flex", gap: "4px", minWidth: 0 }}>
           <input
             className="form-input"
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
             placeholder={showInputFor === "file" ? "ör. not.md, veri.json..." : "Klasör adı..."}
             autoFocus
-            style={{ width: "130px", padding: "4px 8px", fontSize: "12px", height: "24px" }}
+            style={{ flex: 1, minWidth: 0, padding: "4px 8px", fontSize: "12px", height: "24px" }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && inputValue.trim()) {
                 if (showInputFor === "file") createFile(node.path, inputValue.trim());
@@ -222,7 +317,7 @@ const FileTreeNode = memo(({
           />
           <button
             className="btn btn-icon btn-primary"
-            style={{ width: "24px", height: "24px", padding: 0 }}
+            style={{ width: "24px", height: "24px", padding: 0, flexShrink: 0 }}
             onClick={() => {
               if (inputValue.trim()) {
                 if (showInputFor === "file") createFile(node.path, inputValue.trim());
@@ -236,7 +331,7 @@ const FileTreeNode = memo(({
           </button>
           <button
             className="btn btn-icon btn-danger"
-            style={{ width: "24px", height: "24px", padding: 0 }}
+            style={{ width: "24px", height: "24px", padding: 0, flexShrink: 0 }}
             onClick={() => {
               setShowInputFor(null);
               setInputValue("");
@@ -254,7 +349,12 @@ const FileTreeNode = memo(({
               key={child.path}
               node={child}
               level={level + 1}
-              selectedFile={selectedFile}
+              isSelected={!child.is_dir && selectedFileInSubtree === child.path}
+              selectedFileInSubtree={
+                child.is_dir && pathIsWithinDir(selectedFileInSubtree, child.path)
+                  ? selectedFileInSubtree
+                  : null
+              }
               openFile={openFile}
               createFile={createFile}
               deleteFile={deleteFile}
@@ -278,12 +378,9 @@ export const Sidebar = memo(({
   deleteFile,
   createDirectory,
   deleteDirectory,
-  showNewFileInput,
-  setShowNewFileInput,
-  newFileName,
-  setNewFileName,
   onClose,
   onConfirmDelete,
+  isOpen = true,
 }: SidebarProps) => {
   return (
     <aside className="sidebar" id="sidebar">
@@ -297,79 +394,11 @@ export const Sidebar = memo(({
       </div>
 
       <div style={{ padding: "12px", borderBottom: "1px solid var(--border-subtle)", display: "flex", flexDirection: "column", gap: "8px" }}>
-        {path && (
-          <div className="sidebar-file-actions" style={{ display: "flex", gap: "4px", width: "100%" }}>
-            {showNewFileInput ? (
-              <div className="new-file-input-container" style={{ display: "flex", gap: "4px" }}>
-                <input
-                  className="form-input"
-                  style={{ fontSize: "12px", height: "26px", padding: "4px 8px" }}
-                  value={newFileName}
-                  onChange={(e) => setNewFileName(e.target.value)}
-                  placeholder="not.md, veri.json..."
-                  autoFocus
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && newFileName.trim()) {
-                      createFile(path, newFileName);
-                      setNewFileName("");
-                      setShowNewFileInput(false);
-                    } else if (e.key === "Escape") {
-                      setNewFileName("");
-                      setShowNewFileInput(false);
-                    }
-                  }}
-                />
-                <button
-                  className="btn btn-icon btn-secondary"
-                  style={{ width: "26px", height: "26px", padding: 0 }}
-                  title="Dosya Oluştur"
-                  onClick={() => {
-                    if (newFileName.trim()) {
-                      createFile(path, newFileName);
-                      setNewFileName("");
-                      setShowNewFileInput(false);
-                    }
-                  }}
-                >
-                  <FileText size={14} />
-                </button>
-                <button
-                  className="btn btn-icon btn-secondary"
-                  style={{ width: "26px", height: "26px", padding: 0 }}
-                  title="Klasör Oluştur"
-                  onClick={() => {
-                    if (newFileName.trim()) {
-                      createDirectory(path, newFileName);
-                      setNewFileName("");
-                      setShowNewFileInput(false);
-                    }
-                  }}
-                >
-                  <FolderPlus size={14} />
-                </button>
-                <button
-                  className="btn btn-icon btn-danger"
-                  style={{ width: "26px", height: "26px", padding: 0 }}
-                  onClick={() => {
-                    setNewFileName("");
-                    setShowNewFileInput(false);
-                  }}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            ) : (
-              <button
-                className="btn btn-secondary"
-                style={{ flex: 1, fontSize: "12px", padding: "6px" }}
-                onClick={() => setShowNewFileInput(true)}
-              >
-                <FilePlus size={14} style={{ marginRight: "6px" }} />
-                + Yeni Öge
-              </button>
-            )}
-          </div>
-        )}
+        <NewItemControls
+          path={path}
+          createFile={createFile}
+          createDirectory={createDirectory}
+        />
       </div>
 
       <div className="file-list">
@@ -378,7 +407,12 @@ export const Sidebar = memo(({
             key={node.path}
             node={node}
             level={0}
-            selectedFile={selectedFile}
+            isSelected={!node.is_dir && selectedFile === node.path}
+            selectedFileInSubtree={
+              node.is_dir && pathIsWithinDir(selectedFile, node.path)
+                ? selectedFile
+                : null
+            }
             openFile={openFile}
             createFile={createFile}
             deleteFile={deleteFile}
@@ -388,6 +422,8 @@ export const Sidebar = memo(({
           />
         ))}
       </div>
+
+      {isOpen && <SidebarResizeHandle />}
     </aside>
   );
 });

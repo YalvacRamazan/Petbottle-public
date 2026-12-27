@@ -1,3 +1,4 @@
+import { memo } from "react";
 import {
   File,
   FileArchive,
@@ -20,7 +21,7 @@ interface BinaryFileCardProps {
 
 const ARCHIVE_EXTENSIONS = new Set(["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar"]);
 
-export const BinaryFileCard = ({
+export const BinaryFileCard = memo(({
   fileInfo,
   reason,
   onOpenExternal,
@@ -88,4 +89,4 @@ export const BinaryFileCard = ({
       </div>
     </div>
   );
-};
+});

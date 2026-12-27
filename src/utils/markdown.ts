@@ -256,7 +256,14 @@ function createTurndownService(): TurndownService {
   return service;
 }
 
-const turndownService = createTurndownService();
+let turndownServiceInstance: TurndownService | null = null;
+
+function getTurndownService(): TurndownService {
+  if (!turndownServiceInstance) {
+    turndownServiceInstance = createTurndownService();
+  }
+  return turndownServiceInstance;
+}
 
 /**
  * Converts Tiptap editor HTML back into clean Markdown.
@@ -265,5 +272,5 @@ export function htmlToMarkdown(html: string): string {
   if (!html || html === "<p></p>") {
     return "";
   }
-  return turndownService.turndown(html).trim() + "\n";
+  return getTurndownService().turndown(html).trim() + "\n";
 }

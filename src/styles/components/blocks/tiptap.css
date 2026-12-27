@@ -153,7 +153,9 @@
   cursor: pointer;
   display: grid;
   place-content: center;
-  transition: all var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
 }
 
 .petbottle-editor-prose ul[data-type="taskList"] li > label input[type="checkbox"]:hover {
@@ -384,8 +386,8 @@
 }
 
 .petbottle-editor-prose .block-toggle.open .toggle-content-wrapper {
-  grid-template-rows: 1fr;
-  opacity: 1;
+  display: block;
+  animation: toggleReveal 0.14s ease-out;
 }
 
 /* Floating Bubble Menu */

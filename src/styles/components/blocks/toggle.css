@@ -43,22 +43,15 @@
 }
 
 .toggle-content-wrapper {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition:
-    grid-template-rows 0.3s ease-out,
-    opacity 0.3s ease-out;
-
+  display: none;
   padding-inline-start: 1.75rem;
 }
 
 .block-toggle[open] .toggle-content-wrapper {
-  grid-template-rows: 1fr;
-  opacity: 1;
+  display: block;
+  animation: toggleReveal 0.14s ease-out;
 }
 
 .toggle-content-inner {
-  overflow: hidden;
   padding-bottom: var(--space-3);
 }

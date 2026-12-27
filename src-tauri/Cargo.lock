@@ -2381,7 +2381,6 @@ name = "petbottle"
 version = "0.1.15"
 dependencies = [
  "dirs",
- "parking_lot",
  "pulldown-cmark",
  "serde",
  "serde_json",

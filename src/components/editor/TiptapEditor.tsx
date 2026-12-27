@@ -1,13 +1,20 @@
-import { useEffect, useState, useCallback, useRef, type MutableRefObject } from "react";
+import {
+  memo,
+  useEffect,
+  useState,
+  useCallback,
+  useRef,
+  type MutableRefObject,
+} from "react";
 import { useEditor, EditorContent, ReactNodeViewRenderer, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
+import { EditorState } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
 import Placeholder from "@tiptap/extension-placeholder";
 import Highlight from "@tiptap/extension-highlight";
-import { common, createLowlight } from "lowlight";
 import {
   Bold,
   Italic,
@@ -25,21 +32,56 @@ import { Callout } from "./extensions/Callout";
 import { Toggle } from "./extensions/Toggle";
 import { CodeBlockComponent } from "./extensions/CodeBlockComponent";
 import { markdownToHtml, htmlToMarkdown } from "../../utils/markdown";
+import { lowlight } from "../../utils/lowlight";
 
-const lowlight = createLowlight(common);
+// Hoisted to module scope so extensions are created ONCE instead of re-instantiated on every render.
+const TIPTAP_EXTENSIONS = [
+  StarterKit.configure({
+    codeBlock: false,
+    heading: { levels: [1, 2, 3, 4, 5, 6] },
+    link: {
+      openOnClick: false,
+      HTMLAttributes: {
+        rel: "noopener noreferrer nofollow",
+        target: "_blank",
+      },
+    },
+  }),
+  TaskList,
+  TaskItem.configure({
+    nested: true,
+  }),
+  CodeBlockLowlight.extend({
+    addNodeView() {
+      return ReactNodeViewRenderer(CodeBlockComponent);
+    },
+  }).configure({
+    lowlight,
+    defaultLanguage: "plaintext",
+  }),
+  Placeholder.configure({
+    placeholder: ({ node }) => {
+      if (node.type.name === "heading") {
+        return `Başlık ${node.attrs.level || 1}`;
+      }
+      return "Yazmaya başlayın veya komutlar için '/' yazın...";
+    },
+  }),
+  Highlight,
+  Callout,
+  Toggle,
+];
 
 interface TiptapEditorProps {
   fileKey: string;
   initialMarkdown: string;
-  onMarkdownChange: (markdown: string) => void;
+  onMarkdownChange?: (markdown: string) => void;
   onDirty?: () => void;
   flushMarkdownRef?: MutableRefObject<(() => string) | null>;
   onSave?: (markdown: string) => void;
 }
 
-const SERIALIZE_DEBOUNCE_MS = 300;
-
-export const TiptapEditor = ({
+export const TiptapEditor = memo(({
   fileKey,
   initialMarkdown,
   onMarkdownChange,
@@ -51,9 +93,13 @@ export const TiptapEditor = ({
   const [commandPanelPos, setCommandPanelPos] = useState({ top: 0, left: 0 });
   const slashPosRef = useRef<number | null>(null);
   const latestMarkdownRef = useRef(initialMarkdown);
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasPendingChangesRef = useRef(false);
   const pendingEditorRef = useRef<Editor | null>(null);
+  const loadedFileKeyRef = useRef(fileKey);
+
+  const initialMarkdownRef = useRef(initialMarkdown);
+  initialMarkdownRef.current = initialMarkdown;
+
   const onMarkdownChangeRef = useRef(onMarkdownChange);
   const onDirtyRef = useRef(onDirty);
   const onSaveRef = useRef(onSave);
@@ -61,67 +107,32 @@ export const TiptapEditor = ({
   onDirtyRef.current = onDirty;
   onSaveRef.current = onSave;
 
+  // Lazily parse initial markdown ONCE on mount (never re-runs on unrelated re-renders)
+  const [initialHtml] = useState(() => markdownToHtml(initialMarkdown));
+
   const flushMarkdown = useCallback((): string => {
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
     const activeEditor = pendingEditorRef.current;
     if (hasPendingChangesRef.current && activeEditor && !activeEditor.isDestroyed) {
       const md = htmlToMarkdown(activeEditor.getHTML());
       latestMarkdownRef.current = md;
       hasPendingChangesRef.current = false;
-      onMarkdownChangeRef.current(md);
+      onMarkdownChangeRef.current?.(md);
     }
     return latestMarkdownRef.current;
   }, []);
 
+  // Keep ProseMirror instance alive across file switches (deps = []) instead of destroy+recreate
   const editor = useEditor(
     {
-      extensions: [
-        StarterKit.configure({
-          codeBlock: false,
-          heading: { levels: [1, 2, 3, 4, 5, 6] },
-          link: {
-            openOnClick: false,
-            HTMLAttributes: {
-              rel: "noopener noreferrer nofollow",
-              target: "_blank",
-            },
-          },
-        }),
-        TaskList,
-        TaskItem.configure({
-          nested: true,
-        }),
-        CodeBlockLowlight.extend({
-          addNodeView() {
-            return ReactNodeViewRenderer(CodeBlockComponent);
-          },
-        }).configure({
-          lowlight,
-          defaultLanguage: "plaintext",
-        }),
-        Placeholder.configure({
-          placeholder: ({ node }) => {
-            if (node.type.name === "heading") {
-              return `Başlık ${node.attrs.level || 1}`;
-            }
-            return "Yazmaya başlayın veya komutlar için '/' yazın...";
-          },
-        }),
-        Highlight,
-        Callout,
-        Toggle,
-      ],
-      content: markdownToHtml(initialMarkdown),
+      extensions: TIPTAP_EXTENSIONS,
+      content: initialHtml,
       editorProps: {
         attributes: {
           class: "petbottle-editor-prose",
           spellcheck: "true",
         },
         handleKeyDown: (view, event) => {
-          // Ctrl/Cmd + S -> Flush debounced markdown and save immediately
+          // Ctrl/Cmd + S -> Serialize on demand and save immediately
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
             event.preventDefault();
             onSaveRef.current?.(flushMarkdown());
@@ -161,26 +172,23 @@ export const TiptapEditor = ({
       },
       onUpdate: ({ editor: activeEditor }) => {
         pendingEditorRef.current = activeEditor;
-        hasPendingChangesRef.current = true;
-        onDirtyRef.current?.();
-        if (debounceTimerRef.current) {
-          clearTimeout(debounceTimerRef.current);
+        if (!hasPendingChangesRef.current) {
+          hasPendingChangesRef.current = true;
+          onDirtyRef.current?.();
         }
-        debounceTimerRef.current = setTimeout(() => {
-          debounceTimerRef.current = null;
-          if (!activeEditor.isDestroyed) {
-            const md = htmlToMarkdown(activeEditor.getHTML());
-            latestMarkdownRef.current = md;
-            hasPendingChangesRef.current = false;
-            onMarkdownChangeRef.current(md);
-          }
-        }, SERIALIZE_DEBOUNCE_MS);
       },
     },
-    [fileKey]
+    []
   );
 
-  // Expose synchronous flush handle to parent (save, file switch, tab switch)
+  // Keep pendingEditorRef pointed at the active editor
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) {
+      pendingEditorRef.current = editor;
+    }
+  }, [editor]);
+
+  // Expose synchronous on-demand flush handle to parent (save, file switch, mode switch)
   useEffect(() => {
     if (flushMarkdownRef) {
       flushMarkdownRef.current = flushMarkdown;
@@ -192,31 +200,28 @@ export const TiptapEditor = ({
     };
   }, [flushMarkdownRef, flushMarkdown]);
 
-  // Reset refs when fileKey changes; flush any pending edits on cleanup.
-  // initialMarkdown is intentionally NOT a dependency: the parent updates it after
-  // every save, and re-running this effect would wipe edits typed during the save
-  // (hasPendingChangesRef=false + stale latestMarkdownRef -> next save writes old text).
-  const initialMarkdownRef = useRef(initialMarkdown);
-  initialMarkdownRef.current = initialMarkdown;
+  // Swap document in-place when fileKey changes (without destroying ProseMirror)
   useEffect(() => {
-    latestMarkdownRef.current = initialMarkdownRef.current;
+    if (!editor || editor.isDestroyed) return;
+    if (loadedFileKeyRef.current === fileKey) return;
+
+    loadedFileKeyRef.current = fileKey;
+    const nextMarkdown = initialMarkdownRef.current;
+    latestMarkdownRef.current = nextMarkdown;
     hasPendingChangesRef.current = false;
     slashPosRef.current = null;
     setCommandPanelOpen(false);
-    return () => {
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
-      const pendingEditor = pendingEditorRef.current;
-      if (hasPendingChangesRef.current && pendingEditor && !pendingEditor.isDestroyed) {
-        const md = htmlToMarkdown(pendingEditor.getHTML());
-        latestMarkdownRef.current = md;
-        hasPendingChangesRef.current = false;
-        onMarkdownChangeRef.current(md);
-      }
-    };
-  }, [fileKey]);
+
+    const nextHtml = markdownToHtml(nextMarkdown);
+    editor.commands.setContent(nextHtml, { emitUpdate: false });
+
+    // Reset ProseMirror undo/redo history cleanly so Ctrl+Z cannot undo into the previous file
+    const freshState = EditorState.create({
+      doc: editor.state.doc,
+      plugins: editor.state.plugins,
+    });
+    editor.view.updateState(freshState);
+  }, [fileKey, editor]);
 
   const handleSelectCommand = useCallback(
     (option: BlockTypeOption) => {
@@ -278,34 +283,46 @@ export const TiptapEditor = ({
     [editor]
   );
 
-  const handleCloseCommandPanel = useCallback(() => {
-    slashPosRef.current = null;
-    setCommandPanelOpen(false);
-    editor?.commands.focus();
-  }, [editor]);
+  const handleCloseCommandPanel = useCallback(
+    (restoreFocus = false) => {
+      slashPosRef.current = null;
+      setCommandPanelOpen(false);
+      if (restoreFocus) {
+        editor?.commands.focus();
+      }
+    },
+    [editor]
+  );
+
+  const shouldShowBubbleMenu = useCallback(
+    ({ editor: activeEditor, state }: { editor: Editor; state: EditorState }) => {
+      const { empty } = state.selection;
+      if (empty) return false;
+      if (activeEditor.isActive("codeBlock")) return false;
+      return true;
+    },
+    []
+  );
+
+  const handleShellClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.target === e.currentTarget && editor) {
+        editor.commands.focus("end");
+      }
+    },
+    [editor]
+  );
 
   if (!editor) {
     return null;
   }
 
   return (
-    <div
-      className="tiptap-editor-shell"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          editor.commands.focus("end");
-        }
-      }}
-    >
+    <div className="tiptap-editor-shell" onClick={handleShellClick}>
       <BubbleMenu
         editor={editor}
         className="editor-bubble-menu"
-        shouldShow={({ editor: activeEditor, state }) => {
-          const { empty } = state.selection;
-          if (empty) return false;
-          if (activeEditor.isActive("codeBlock")) return false;
-          return true;
-        }}
+        shouldShow={shouldShowBubbleMenu}
       >
         <button
           type="button"
@@ -384,4 +401,4 @@ export const TiptapEditor = ({
       />
     </div>
   );
-};
+});

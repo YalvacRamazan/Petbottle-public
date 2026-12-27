@@ -3,26 +3,54 @@
 // tauri' nin IPC (Inter-Process Communication) mekanizmasini kullanir.
 
 use crate::file_types::{
-    category_for_tree, classify_path, extract_extension_lower, has_explicit_extension,
-    is_dangerous_executable, is_editable_category, is_preview_category, is_probably_binary,
-    mime_type_for_extension, ExtensionClassification, FileCategory, BINARY_SNIFF_LEN,
-    MAX_PREVIEW_FILE_SIZE, MAX_TEXT_FILE_SIZE,
+    classify_and_extract_ext, classify_path, has_explicit_extension,
+    is_dangerous_executable_with_meta, is_editable_category, is_preview_category,
+    is_probably_binary, mime_type_for_extension, tree_extension_and_category,
+    ExtensionClassification, FileCategory, BINARY_SNIFF_LEN, MAX_PREVIEW_FILE_SIZE,
+    MAX_TEXT_FILE_SIZE,
 };
+use crate::AppLifecycleState;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use tauri_plugin_opener::OpenerExt;
 
 const MAX_TREE_DEPTH: usize = 16;
 const MAX_TREE_ENTRIES: usize = 5000;
+const BINARY_READ_CHUNK_SIZE: usize = 64 * 1024;
+
+const IGNORED_DIR_NAMES: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "__pycache__",
+    "venv",
+    ".venv",
+    "vendor",
+    ".next",
+    ".nuxt",
+    ".cache",
+    "out",
+    "coverage",
+    ".turbo",
+];
+
+fn is_ignored_dir_name(name: &str) -> bool {
+    IGNORED_DIR_NAMES
+        .iter()
+        .any(|ignored| name.eq_ignore_ascii_case(ignored))
+}
 
 fn safe_roots() -> &'static [PathBuf] {
     static SAFE_ROOTS: OnceLock<Vec<PathBuf>> = OnceLock::new();
     SAFE_ROOTS.get_or_init(|| {
-        [
+        #[allow(unused_mut)]
+        let mut candidates: Vec<PathBuf> = [
             dirs::data_local_dir(),
             dirs::data_dir(),
             dirs::home_dir(),
@@ -35,12 +63,45 @@ fn safe_roots() -> &'static [PathBuf] {
         ]
         .into_iter()
         .flatten()
-        // Her güvenli kökü canonicalize et (Windows symlink/OneDrive sorunu için)
-        .filter_map(|p| p.canonicalize().ok())
-        // Kok dizin ("/") guvenli kok sayilirsa tum dosya sistemi acilir
-        .filter(|p| p.parent().is_some())
-        .collect()
+        .collect();
+
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(user_profile) = std::env::var("USERPROFILE") {
+                if !user_profile.is_empty() {
+                    candidates.push(PathBuf::from(user_profile));
+                }
+            }
+            if let (Ok(drive), Ok(homepath)) =
+                (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH"))
+            {
+                if !drive.is_empty() || !homepath.is_empty() {
+                    candidates.push(PathBuf::from(format!("{}{}", drive, homepath)));
+                }
+            }
+        }
+
+        let mut roots: Vec<PathBuf> = Vec::with_capacity(candidates.len());
+        for p in candidates {
+            // Her güvenli kökü canonicalize et (Windows symlink/OneDrive sorunu için)
+            if let Ok(canonical) = p.canonicalize() {
+                // Kok dizin ("/") guvenli kok sayilirsa tum dosya sistemi acilir
+                if canonical.parent().is_some() && !roots.contains(&canonical) {
+                    roots.push(canonical);
+                }
+            }
+            #[cfg(target_os = "windows")]
+            if p.parent().is_some() && !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+        roots
     })
+}
+
+/// Pre-initializes `safe_roots()` off the UI thread during application startup.
+pub fn prewarm_safe_roots() {
+    let _ = safe_roots();
 }
 
 /// Strips Windows extended-length path prefix (`\\?\`) for display, IPC equality,
@@ -96,8 +157,8 @@ fn atomic_write_str(target_path: &Path, content: &str) -> Result<(), String> {
         }
         file.write_all(content.as_bytes())
             .map_err(|e| format!("Dosya yazilamadi: {}", e))?;
-        file.sync_all()
-            .map_err(|e| format!("Dosya senkronize edilemedi: {}", e))?;
+        file.flush()
+            .map_err(|e| format!("Dosya tamponu bosaltilamadi: {}", e))?;
         Ok(())
     })();
 
@@ -135,32 +196,16 @@ fn is_path_allowed(path: &Path) -> Result<(), String> {
         }
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(user_profile) = std::env::var("USERPROFILE") {
-            let up = PathBuf::from(&user_profile);
-            if path.starts_with(&up) {
-                return Ok(());
-            }
-            if let Ok(canonical_up) = up.canonicalize() {
-                if path.starts_with(&canonical_up) {
-                    return Ok(());
-                }
-            }
-        }
-        if let (Ok(drive), Ok(homepath)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
-            let home = PathBuf::from(format!("{}{}", drive, homepath));
-            if path.starts_with(&home) {
-                return Ok(());
-            }
-        }
-    }
-
     Err("Erişim izni yok: Sadece kullanıcı klasörleri altında çalışabilirsiniz.".to_string())
 }
 
-fn read_bounded_bytes(path: &Path, max_bytes: u64, too_large_msg: &str) -> Result<Vec<u8>, String> {
-    let meta = fs::metadata(path).map_err(|_| "Dosya bilgisi okunamadi".to_string())?;
+fn read_bounded_bytes_with_meta(
+    path: &Path,
+    meta: &fs::Metadata,
+    max_bytes: u64,
+    too_large_msg: &str,
+    cancel_io: Option<&AtomicBool>,
+) -> Result<Vec<u8>, String> {
     if !meta.is_file() {
         return Err("Belirtilen yol bir dosya değil".to_string());
     }
@@ -173,15 +218,37 @@ fn read_bounded_bytes(path: &Path, max_bytes: u64, too_large_msg: &str) -> Resul
     let mut buf = Vec::with_capacity(initial_cap);
     let limit = max_bytes.saturating_add(1);
 
-    file.take(limit)
-        .read_to_end(&mut buf)
-        .map_err(|_| "Dosya okunamadi".to_string())?;
+    if let Some(cancel) = cancel_io {
+        let mut reader = file.take(limit);
+        let mut chunk = [0u8; BINARY_READ_CHUNK_SIZE];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Dosya okuma iptal edildi".to_string());
+            }
+            let n = reader
+                .read(&mut chunk)
+                .map_err(|_| "Dosya okunamadi".to_string())?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+    } else {
+        file.take(limit)
+            .read_to_end(&mut buf)
+            .map_err(|_| "Dosya okunamadi".to_string())?;
+    }
 
     if (buf.len() as u64) > max_bytes {
         return Err(too_large_msg.to_string());
     }
 
     Ok(buf)
+}
+
+fn read_bounded_bytes(path: &Path, max_bytes: u64, too_large_msg: &str) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(path).map_err(|_| "Dosya bilgisi okunamadi".to_string())?;
+    read_bounded_bytes_with_meta(path, &meta, max_bytes, too_large_msg, None)
 }
 
 fn sniff_file_prefix(path: &Path) -> Result<Vec<u8>, String> {
@@ -226,6 +293,21 @@ pub struct FileInfo {
     pub is_executable: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFileResult {
+    pub info: FileInfo,
+    pub content: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapResult {
+    pub workspace_path: String,
+    pub files: Vec<FileNode>,
+    pub initial_file: Option<OpenFileResult>,
+}
+
 struct ArenaNode {
     name: String,
     path: String,
@@ -259,12 +341,13 @@ fn materialize_tree(indices: &[usize], arena: &mut [Option<ArenaNode>]) -> Vec<F
 
 /// Builds the workspace file tree breadth-first (BFS) so top-level files and
 /// directories are always discovered before deep subdirectories can exhaust
-/// `max_entries`. Protected against symlink loops, depth explosion, and
-/// unreadable subdirectories.
+/// `max_entries`. Protected against symlink loops, depth explosion,
+/// unreadable subdirectories, heavy build/dependency directories, and shutdown cancellation.
 fn build_file_tree_bfs(
     base_dir: &Path,
     max_depth: usize,
     max_entries: usize,
+    cancel_io: Option<&AtomicBool>,
 ) -> Result<Vec<FileNode>, String> {
     let mut arena: Vec<Option<ArenaNode>> = Vec::new();
     let mut root_indices: Vec<usize> = Vec::new();
@@ -272,6 +355,10 @@ fn build_file_tree_bfs(
     queue.push_back((None, base_dir.to_path_buf(), 0));
 
     while let Some((parent_idx, dir_path, depth)) = queue.pop_front() {
+        if cancel_io.map_or(false, |flag| flag.load(Ordering::Relaxed)) {
+            return Err("Dosya taraması iptal edildi".to_string());
+        }
+
         if arena.len() >= max_entries {
             break;
         }
@@ -288,6 +375,10 @@ fn build_file_tree_bfs(
 
         let mut level_items: Vec<(String, PathBuf, bool)> = Vec::new();
         for entry in entries.flatten() {
+            if cancel_io.map_or(false, |flag| flag.load(Ordering::Relaxed)) {
+                return Err("Dosya taraması iptal edildi".to_string());
+            }
+
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
@@ -306,6 +397,9 @@ fn build_file_tree_bfs(
             }
 
             if file_type.is_dir() {
+                if is_ignored_dir_name(&file_name) {
+                    continue;
+                }
                 level_items.push((file_name, entry_path, true));
             } else if file_type.is_file() {
                 level_items.push((file_name, entry_path, false));
@@ -327,10 +421,8 @@ fn build_file_tree_bfs(
             let (extension, category) = if is_dir {
                 (None, None)
             } else {
-                (
-                    extract_extension_lower(&entry_path),
-                    Some(category_for_tree(&entry_path)),
-                )
+                let (ext, cat) = tree_extension_and_category(&entry_path);
+                (ext, Some(cat))
             };
 
             arena.push(Some(ArenaNode {
@@ -359,7 +451,50 @@ fn build_file_tree_bfs(
     Ok(materialize_tree(&root_indices, &mut arena))
 }
 
+fn find_preferred_initial_file(nodes: &[FileNode]) -> Option<&str> {
+    let mut first_markdown: Option<&str> = None;
+    let mut first_editable: Option<&str> = None;
+    let mut first_any: Option<&str> = None;
+
+    let mut stack: Vec<&FileNode> = Vec::with_capacity(nodes.len());
+    for node in nodes.iter().rev() {
+        stack.push(node);
+    }
+
+    while let Some(node) = stack.pop() {
+        if !node.is_dir {
+            if node.name == "Hosgeldin.md" {
+                return Some(node.path.as_str());
+            }
+            if first_any.is_none() {
+                first_any = Some(node.path.as_str());
+            }
+            if let Some(cat) = node.category {
+                if first_markdown.is_none() && cat == FileCategory::Markdown {
+                    first_markdown = Some(node.path.as_str());
+                }
+                if first_editable.is_none() && is_editable_category(cat) {
+                    first_editable = Some(node.path.as_str());
+                }
+            }
+        } else if let Some(children) = &node.children {
+            for child in children.iter().rev() {
+                stack.push(child);
+            }
+        }
+    }
+
+    first_markdown.or(first_editable).or(first_any)
+}
+
 pub fn list_files_sync(path: &str) -> Result<Vec<FileNode>, String> {
+    list_files_sync_cancellable(path, None)
+}
+
+fn list_files_sync_cancellable(
+    path: &str,
+    cancel_io: Option<&AtomicBool>,
+) -> Result<Vec<FileNode>, String> {
     if path.trim().is_empty() {
         return Err("Bir dizin yolu gir".to_string());
     }
@@ -370,14 +505,206 @@ pub fn list_files_sync(path: &str) -> Result<Vec<FileNode>, String> {
 
     is_path_allowed(&base_path)?;
 
-    build_file_tree_bfs(&base_path, MAX_TREE_DEPTH, MAX_TREE_ENTRIES)
+    build_file_tree_bfs(&base_path, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, cancel_io)
 }
 
 #[tauri::command]
-pub async fn list_files(path: String) -> Result<Vec<FileNode>, String> {
-    tauri::async_runtime::spawn_blocking(move || list_files_sync(&path))
+pub async fn list_files(
+    path: String,
+    state: tauri::State<'_, AppLifecycleState>,
+) -> Result<Vec<FileNode>, String> {
+    let cancel_io = state.cancel_io.clone();
+    tauri::async_runtime::spawn_blocking(move || list_files_sync_cancellable(&path, Some(&cancel_io)))
         .await
         .map_err(|_| "Dosya listeleme görevi başarısız oldu".to_string())?
+}
+
+/// Inspects and (when editable and within size limits) reads a file in a single
+/// canonicalize + metadata + file-read pass.
+pub fn open_file_sync(path: &str) -> Result<OpenFileResult, String> {
+    let file_path = PathBuf::from(path)
+        .canonicalize()
+        .map_err(|_| "Gecersiz dosya yolu".to_string())?;
+
+    is_path_allowed(&file_path)?;
+
+    let meta = fs::metadata(&file_path).map_err(|_| "Dosya bilgisi okunamadi".to_string())?;
+    if !meta.is_file() {
+        return Err("Belirtilen yol bir dosya değil".to_string());
+    }
+
+    let size = meta.len();
+    let name = file_path
+        .file_name()
+        .ok_or_else(|| "Gecersiz dosya adi".to_string())?
+        .to_string_lossy()
+        .to_string();
+    let (extension, classification) = classify_and_extract_ext(&file_path);
+    let is_executable = is_dangerous_executable_with_meta(&file_path, Some(&meta));
+
+    let mut content: Option<String> = None;
+    let mut grew_too_large = false;
+
+    let category = match classification {
+        ExtensionClassification::Known(cat) if is_editable_category(cat) => {
+            if size == 0 {
+                content = Some(String::new());
+                cat
+            } else if size <= MAX_TEXT_FILE_SIZE {
+                match read_bounded_bytes_with_meta(
+                    &file_path,
+                    &meta,
+                    MAX_TEXT_FILE_SIZE,
+                    "too_large",
+                    None,
+                ) {
+                    Ok(bytes) => {
+                        let sniff_end = bytes.len().min(BINARY_SNIFF_LEN);
+                        let truncated = bytes.len() > sniff_end;
+                        if is_probably_binary(&bytes[..sniff_end], truncated) {
+                            FileCategory::Binary
+                        } else {
+                            match String::from_utf8(bytes) {
+                                Ok(text) => {
+                                    content = Some(text);
+                                    cat
+                                }
+                                Err(_) => FileCategory::Binary,
+                            }
+                        }
+                    }
+                    Err(err) if err == "too_large" => {
+                        grew_too_large = true;
+                        cat
+                    }
+                    Err(err) => return Err(err),
+                }
+            } else {
+                cat
+            }
+        }
+        ExtensionClassification::Known(cat) => cat,
+        ExtensionClassification::Unknown => {
+            if size == 0 {
+                content = Some(String::new());
+                FileCategory::Text
+            } else if size <= MAX_TEXT_FILE_SIZE {
+                match read_bounded_bytes_with_meta(
+                    &file_path,
+                    &meta,
+                    MAX_TEXT_FILE_SIZE,
+                    "too_large",
+                    None,
+                ) {
+                    Ok(bytes) => {
+                        let sniff_end = bytes.len().min(BINARY_SNIFF_LEN);
+                        let truncated = bytes.len() > sniff_end;
+                        if is_probably_binary(&bytes[..sniff_end], truncated) {
+                            FileCategory::Binary
+                        } else {
+                            match String::from_utf8(bytes) {
+                                Ok(text) => {
+                                    content = Some(text);
+                                    FileCategory::Text
+                                }
+                                Err(_) => FileCategory::Binary,
+                            }
+                        }
+                    }
+                    Err(err) if err == "too_large" => FileCategory::Binary,
+                    Err(err) => return Err(err),
+                }
+            } else {
+                FileCategory::Binary
+            }
+        }
+    };
+
+    let is_editable = is_editable_category(category);
+    let can_preview = is_preview_category(category);
+    let too_large = grew_too_large
+        || (is_editable && size > MAX_TEXT_FILE_SIZE)
+        || (can_preview && size > MAX_PREVIEW_FILE_SIZE);
+
+    let raw_mime = mime_type_for_extension(extension.as_deref());
+    let mime_type = if is_editable && raw_mime == "application/octet-stream" {
+        "text/plain; charset=utf-8".to_string()
+    } else {
+        raw_mime.to_string()
+    };
+
+    Ok(OpenFileResult {
+        info: FileInfo {
+            path: to_display_path(&file_path),
+            name,
+            extension,
+            category,
+            mime_type,
+            size,
+            is_editable,
+            can_preview,
+            too_large,
+            is_executable,
+        },
+        content,
+    })
+}
+
+#[tauri::command]
+pub async fn open_file(path: String) -> Result<OpenFileResult, String> {
+    tauri::async_runtime::spawn_blocking(move || open_file_sync(&path))
+        .await
+        .map_err(|_| "Dosya açma görevi başarısız oldu".to_string())?
+}
+
+fn bootstrap_workspace_with_fallback<F>(
+    saved_path: Option<&str>,
+    cancel_io: Option<&AtomicBool>,
+    fallback_dir: F,
+) -> Result<BootstrapResult, String>
+where
+    F: FnOnce() -> Result<PathBuf, String>,
+{
+    let workspace_dir = saved_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| PathBuf::from(s).canonicalize().ok())
+        .filter(|p| is_path_allowed(p).is_ok() && p.is_dir());
+
+    let workspace_dir = match workspace_dir {
+        Some(dir) => dir,
+        None => fallback_dir()?,
+    };
+
+    let files = build_file_tree_bfs(&workspace_dir, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, cancel_io)?;
+    let preferred_path = find_preferred_initial_file(&files).map(|s| s.to_string());
+    let initial_file = preferred_path.and_then(|p| open_file_sync(&p).ok());
+
+    Ok(BootstrapResult {
+        workspace_path: to_display_path(&workspace_dir),
+        files,
+        initial_file,
+    })
+}
+
+pub fn bootstrap_workspace_sync(
+    saved_path: Option<&str>,
+    cancel_io: Option<&AtomicBool>,
+) -> Result<BootstrapResult, String> {
+    bootstrap_workspace_with_fallback(saved_path, cancel_io, get_default_path_buf_sync)
+}
+
+#[tauri::command]
+pub async fn bootstrap_workspace(
+    saved_path: Option<String>,
+    state: tauri::State<'_, AppLifecycleState>,
+) -> Result<BootstrapResult, String> {
+    let cancel_io = state.cancel_io.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        bootstrap_workspace_sync(saved_path.as_deref(), Some(&cancel_io))
+    })
+    .await
+    .map_err(|_| "Çalışma alanı başlatma görevi başarısız oldu".to_string())?
 }
 
 pub fn inspect_file_sync(path: &str) -> Result<FileInfo, String> {
@@ -398,9 +725,9 @@ pub fn inspect_file_sync(path: &str) -> Result<FileInfo, String> {
         .ok_or_else(|| "Gecersiz dosya adi".to_string())?
         .to_string_lossy()
         .to_string();
-    let extension = extract_extension_lower(&file_path);
+    let (extension, classification) = classify_and_extract_ext(&file_path);
 
-    let category = match classify_path(&file_path) {
+    let category = match classification {
         ExtensionClassification::Known(cat) if is_editable_category(cat) => {
             if size > 0 && size <= MAX_TEXT_FILE_SIZE {
                 let sample = sniff_file_prefix(&file_path)?;
@@ -436,7 +763,7 @@ pub fn inspect_file_sync(path: &str) -> Result<FileInfo, String> {
     let can_preview = is_preview_category(category);
     let too_large = (is_editable && size > MAX_TEXT_FILE_SIZE)
         || (can_preview && size > MAX_PREVIEW_FILE_SIZE);
-    let is_executable = is_dangerous_executable(&file_path);
+    let is_executable = is_dangerous_executable_with_meta(&file_path, Some(&meta));
 
     let raw_mime = mime_type_for_extension(extension.as_deref());
     let mime_type = if is_editable && raw_mime == "application/octet-stream" {
@@ -466,8 +793,7 @@ pub async fn inspect_file(path: String) -> Result<FileInfo, String> {
         .map_err(|_| "Dosya inceleme görevi başarısız oldu".to_string())?
 }
 
-#[tauri::command]
-pub fn get_default_path() -> Result<String, String> {
+fn get_default_path_buf_sync() -> Result<PathBuf, String> {
     let base_dir = dirs::data_local_dir()
         .or_else(dirs::document_dir)
         .or_else(dirs::home_dir)
@@ -484,13 +810,23 @@ pub fn get_default_path() -> Result<String, String> {
         fs::write(&welcome_file, welcome_content).ok();
     }
 
-    let resolved = default_path.canonicalize().unwrap_or(default_path);
+    Ok(default_path.canonicalize().unwrap_or(default_path))
+}
+
+pub fn get_default_path_sync() -> Result<String, String> {
+    let resolved = get_default_path_buf_sync()?;
     Ok(to_display_path(&resolved))
 }
 
 #[tauri::command]
-pub fn check_path_exists(path: String) -> bool {
-    let path_buf = PathBuf::from(&path);
+pub async fn get_default_path() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(get_default_path_sync)
+        .await
+        .map_err(|_| "Varsayılan dizin görevi başarısız oldu".to_string())?
+}
+
+pub fn check_path_exists_sync(path: &str) -> bool {
+    let path_buf = PathBuf::from(path);
 
     if let Ok(canonical_path) = path_buf.canonicalize() {
         if is_path_allowed(&canonical_path).is_ok() {
@@ -498,6 +834,13 @@ pub fn check_path_exists(path: String) -> bool {
         }
     }
     false
+}
+
+#[tauri::command]
+pub async fn check_path_exists(path: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || check_path_exists_sync(&path))
+        .await
+        .unwrap_or(false)
 }
 
 pub fn read_file_content_sync(path: &str) -> Result<String, String> {
@@ -530,24 +873,40 @@ pub async fn read_file_content(path: String) -> Result<String, String> {
 }
 
 pub fn read_file_binary_bytes(path: &str) -> Result<Vec<u8>, String> {
+    read_file_binary_bytes_cancellable(path, None)
+}
+
+fn read_file_binary_bytes_cancellable(
+    path: &str,
+    cancel_io: Option<&AtomicBool>,
+) -> Result<Vec<u8>, String> {
     let file_path = PathBuf::from(path)
         .canonicalize()
         .map_err(|_| "Gecersiz dosya yolu".to_string())?;
 
     is_path_allowed(&file_path)?;
 
-    read_bounded_bytes(
+    let meta = fs::metadata(&file_path).map_err(|_| "Dosya bilgisi okunamadi".to_string())?;
+    read_bounded_bytes_with_meta(
         &file_path,
+        &meta,
         MAX_PREVIEW_FILE_SIZE,
         "Dosya önizleme sınırını (50 MB) aşıyor",
+        cancel_io,
     )
 }
 
 #[tauri::command]
-pub async fn read_file_binary(path: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || read_file_binary_bytes(&path))
-        .await
-        .map_err(|_| "İkili dosya okuma görevi başarısız oldu".to_string())??;
+pub async fn read_file_binary(
+    path: String,
+    state: tauri::State<'_, AppLifecycleState>,
+) -> Result<tauri::ipc::Response, String> {
+    let cancel_io = state.cancel_io.clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        read_file_binary_bytes_cancellable(&path, Some(&cancel_io))
+    })
+    .await
+    .map_err(|_| "İkili dosya okuma görevi başarısız oldu".to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -556,32 +915,29 @@ pub async fn read_file_binary(path: String) -> Result<tauri::ipc::Response, Stri
 /// being executed directly.
 #[tauri::command]
 pub async fn open_in_default_app(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    let (display_path, dangerous) = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         let file_path = PathBuf::from(&path)
             .canonicalize()
             .map_err(|_| "Gecersiz dosya yolu".to_string())?;
 
         is_path_allowed(&file_path)?;
 
-        if !file_path.exists() {
-            return Err("Dosya bulunamadi".to_string());
-        }
+        let meta = fs::metadata(&file_path).map_err(|_| "Dosya bulunamadi".to_string())?;
+        let dangerous = is_dangerous_executable_with_meta(&file_path, Some(&meta));
+        let display_path = to_display_path(&file_path);
 
-        let dangerous = is_dangerous_executable(&file_path);
-        Ok::<(String, bool), String>((to_display_path(&file_path), dangerous))
+        if dangerous {
+            app.opener()
+                .reveal_item_in_dir(&display_path)
+                .map_err(|e| format!("Dosya klasörde gösterilemedi: {}", e))
+        } else {
+            app.opener()
+                .open_path(&display_path, None::<&str>)
+                .map_err(|e| format!("Dosya sistem uygulamasıyla açılamadı: {}", e))
+        }
     })
     .await
-    .map_err(|_| "Dosya açma görevi başarısız oldu".to_string())??;
-
-    if dangerous {
-        app.opener()
-            .reveal_item_in_dir(&display_path)
-            .map_err(|e| format!("Dosya klasörde gösterilemedi: {}", e))
-    } else {
-        app.opener()
-            .open_path(&display_path, None::<&str>)
-            .map_err(|e| format!("Dosya sistem uygulamasıyla açılamadı: {}", e))
-    }
+    .map_err(|_| "Dosya açma görevi başarısız oldu".to_string())?
 }
 
 pub fn save_file_content_sync(path: &str, content: &str) -> Result<(), String> {
@@ -915,7 +1271,7 @@ mod tests {
         fs::write(tmp_dir.join("zzz_root.md"), "# Root\n").unwrap();
 
         let canonical = tmp_dir.canonicalize().unwrap();
-        let nodes = build_file_tree_bfs(&canonical, MAX_TREE_DEPTH, 6).unwrap();
+        let nodes = build_file_tree_bfs(&canonical, MAX_TREE_DEPTH, 6, None).unwrap();
         let _ = fs::remove_dir_all(&tmp_dir);
 
         // Root folder + zzz_root.md must both be present even with a tiny 6-node cap
@@ -1144,5 +1500,133 @@ mod tests {
         fs::write(&bin_path, b"\x00\x01\x02\x03").unwrap();
         assert!(read_file_content_sync(&bin_path.to_string_lossy()).is_err());
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_open_file_sync_editable_binary_and_utf8_fallback() {
+        let tmp_dir = make_temp_dir();
+
+        // 1. Editable markdown returns info + content in one pass
+        let md_path = tmp_dir.join("note.md");
+        fs::write(&md_path, "# Merhaba\n\nİçerik").unwrap();
+        let md_res = open_file_sync(&md_path.to_string_lossy()).unwrap();
+        assert_eq!(md_res.info.category, FileCategory::Markdown);
+        assert!(md_res.info.is_editable);
+        assert!(!md_res.info.too_large);
+        assert_eq!(md_res.content.as_deref(), Some("# Merhaba\n\nİçerik"));
+
+        // 2. Previewable image returns info without reading content string
+        let img_path = tmp_dir.join("pic.png");
+        fs::write(&img_path, b"\x89PNG\r\n\x1a\n").unwrap();
+        let img_res = open_file_sync(&img_path.to_string_lossy()).unwrap();
+        assert_eq!(img_res.info.category, FileCategory::Image);
+        assert!(!img_res.info.is_editable);
+        assert!(img_res.info.can_preview);
+        assert_eq!(img_res.content, None);
+
+        // 3. File passing 8 KB ASCII prefix but containing invalid UTF-8 later falls back cleanly to Binary
+        let bad_utf8_path = tmp_dir.join("late_corrupt.txt");
+        let mut bad_bytes = vec![b'a'; BINARY_SNIFF_LEN + 64];
+        bad_bytes.extend_from_slice(&[0xFF, 0xFE]);
+        fs::write(&bad_utf8_path, &bad_bytes).unwrap();
+        let bad_res = open_file_sync(&bad_utf8_path.to_string_lossy()).unwrap();
+        assert_eq!(bad_res.info.category, FileCategory::Binary);
+        assert!(!bad_res.info.is_editable);
+        assert_eq!(bad_res.content, None);
+
+        // 4. Empty unknown extension file is editable text with empty string content
+        let empty_path = tmp_dir.join("scratch");
+        fs::write(&empty_path, b"").unwrap();
+        let empty_res = open_file_sync(&empty_path.to_string_lossy()).unwrap();
+        assert_eq!(empty_res.info.category, FileCategory::Text);
+        assert!(empty_res.info.is_editable);
+        assert_eq!(empty_res.content.as_deref(), Some(""));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_bfs_tree_skips_heavy_ignored_directories_and_respects_cancel() {
+        let tmp_dir = make_temp_dir();
+        fs::write(tmp_dir.join("readme.md"), "# Keep").unwrap();
+        fs::create_dir_all(tmp_dir.join("src")).unwrap();
+        fs::write(tmp_dir.join("src").join("main.rs"), "fn main() {}").unwrap();
+
+        for ignored in [
+            "node_modules",
+            "target",
+            "dist",
+            "build",
+            "__pycache__",
+            "venv",
+            "vendor",
+            "out",
+            "coverage",
+        ] {
+            let dir = tmp_dir.join(ignored);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("junk.txt"), "ignore me").unwrap();
+        }
+
+        let canonical = tmp_dir.canonicalize().unwrap();
+        let nodes = build_file_tree_bfs(&canonical, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, None).unwrap();
+        let names: Vec<&str> = nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, vec!["src", "readme.md"]);
+
+        // Pre-set cancellation flag aborts traversal immediately
+        let cancel = AtomicBool::new(true);
+        let cancelled = build_file_tree_bfs(&canonical, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, Some(&cancel));
+        assert!(cancelled.is_err());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_bootstrap_workspace_prefers_markdown_and_falls_back_when_invalid() {
+        let tmp_dir = make_temp_dir();
+        fs::write(tmp_dir.join("a_archive.zip"), b"PK\x03\x04").unwrap();
+        fs::write(tmp_dir.join("b_code.ts"), "export const x = 1;\n").unwrap();
+        fs::write(tmp_dir.join("z_notes.md"), "# First Markdown\n").unwrap();
+
+        let dir_str = tmp_dir.to_string_lossy().to_string();
+        let boot = bootstrap_workspace_sync(Some(&dir_str), None).unwrap();
+        assert_eq!(boot.files.len(), 3);
+        let initial = boot.initial_file.expect("initial file should be opened");
+        assert_eq!(initial.info.name, "z_notes.md");
+        assert_eq!(initial.content.as_deref(), Some("# First Markdown\n"));
+
+        // Non-existent saved path falls back cleanly to fallback workspace and prioritizes Hosgeldin.md
+        let fallback_dir = make_temp_dir();
+        fs::write(fallback_dir.join("a_other.md"), "# Other\n").unwrap();
+        fs::write(fallback_dir.join("Hosgeldin.md"), "# Hosgeldin\n").unwrap();
+        let fallback_canon = fallback_dir.canonicalize().unwrap();
+
+        let missing = tmp_dir.join("does_not_exist_12345");
+        let fallback = bootstrap_workspace_with_fallback(
+            Some(&missing.to_string_lossy()),
+            None,
+            || Ok(fallback_canon.clone()),
+        )
+        .unwrap();
+        assert_eq!(fallback.workspace_path, to_display_path(&fallback_canon));
+        let fallback_initial = fallback.initial_file.expect("fallback initial file");
+        assert_eq!(fallback_initial.info.name, "Hosgeldin.md");
+        assert_eq!(fallback_initial.content.as_deref(), Some("# Hosgeldin\n"));
+
+        // Non-directory saved path (pointing to a file) also falls back cleanly
+        let file_as_dir = tmp_dir.join("z_notes.md");
+        let fallback_from_file = bootstrap_workspace_with_fallback(
+            Some(&file_as_dir.to_string_lossy()),
+            None,
+            || Ok(fallback_canon.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            fallback_from_file.workspace_path,
+            to_display_path(&fallback_canon)
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let _ = fs::remove_dir_all(&fallback_dir);
     }
 }

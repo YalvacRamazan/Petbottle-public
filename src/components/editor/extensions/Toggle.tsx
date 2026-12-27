@@ -1,3 +1,4 @@
+import { memo, useState, useEffect, useRef, useCallback } from "react";
 import { Node, mergeAttributes } from "@tiptap/core";
 import {
   ReactNodeViewRenderer,
@@ -15,9 +16,59 @@ declare module "@tiptap/core" {
   }
 }
 
-const ToggleView = ({ node, updateAttributes, editor, getPos }: NodeViewProps) => {
+const SUMMARY_COMMIT_DEBOUNCE_MS = 250;
+
+const ToggleView = memo(({ node, updateAttributes, editor, getPos }: NodeViewProps) => {
   const isOpen = node.attrs.open !== false;
-  const summary = (node.attrs.summary as string) ?? "";
+  const attrSummary = (node.attrs.summary as string) ?? "";
+  const [localSummary, setLocalSummary] = useState(attrSummary);
+  const localSummaryRef = useRef(localSummary);
+  const attrSummaryRef = useRef(attrSummary);
+  const updateAttributesRef = useRef(updateAttributes);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  localSummaryRef.current = localSummary;
+  attrSummaryRef.current = attrSummary;
+  updateAttributesRef.current = updateAttributes;
+
+  // Keep local state in sync when attrs change externally (e.g. undo/redo or doc load)
+  useEffect(() => {
+    setLocalSummary(attrSummary);
+  }, [attrSummary]);
+
+  const commitSummary = useCallback((nextValue?: string) => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const value = nextValue ?? localSummaryRef.current;
+    if (value !== attrSummaryRef.current) {
+      updateAttributesRef.current({ summary: value });
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleSummaryChange = useCallback((next: string) => {
+    setLocalSummary(next);
+    localSummaryRef.current = next;
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      if (localSummaryRef.current !== attrSummaryRef.current) {
+        updateAttributesRef.current({ summary: localSummaryRef.current });
+      }
+    }, SUMMARY_COMMIT_DEBOUNCE_MS);
+  }, []);
 
   return (
     <NodeViewWrapper
@@ -38,12 +89,18 @@ const ToggleView = ({ node, updateAttributes, editor, getPos }: NodeViewProps) =
         <input
           type="text"
           className="toggle-summary-input"
-          value={summary}
+          value={localSummary}
           placeholder="Açılır blok başlığı..."
-          onChange={(e) => updateAttributes({ summary: e.target.value })}
+          onChange={(e) => handleSummaryChange(e.target.value)}
+          onBlur={() => commitSummary()}
           onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+              commitSummary();
+              return;
+            }
             if (e.key === "Enter") {
               e.preventDefault();
+              commitSummary();
               if (!isOpen) updateAttributes({ open: true });
               const pos = typeof getPos === "function" ? getPos() : null;
               if (typeof pos === "number") {
@@ -62,7 +119,7 @@ const ToggleView = ({ node, updateAttributes, editor, getPos }: NodeViewProps) =
       </div>
     </NodeViewWrapper>
   );
-};
+});
 
 export const Toggle = Node.create({
   name: "toggle",

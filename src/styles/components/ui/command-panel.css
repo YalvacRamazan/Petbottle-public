@@ -15,10 +15,11 @@
   background-color: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16), 0 1px 4px rgba(0, 0, 0, 0.08);
   overflow: hidden;
   z-index: 1001;
-  animation: commandReveal 0.2s cubic-bezier(0.2, 1, 0.2, 1) forwards;
+  contain: layout style paint;
+  animation: commandReveal 0.14s cubic-bezier(0.2, 1, 0.2, 1) forwards;
 }
 
 /* ── Arama alanı ── */
@@ -31,7 +32,7 @@
 .command-search {
   width: 100%;
   box-sizing: border-box;
-  background-color: var(--bg-secondary, #2a2a2b) !important;
+  background-color: var(--bg-secondary, var(--bg-app)) !important;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   outline: none;
@@ -68,7 +69,6 @@
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background-color 0.12s, color 0.12s;
   user-select: none;
 }
 
@@ -134,9 +134,4 @@
     opacity: 1;
     transform: scale(1) translateY(0);
   }
-}
-
-@keyframes fadeIn {
-  from { opacity: 0; }
-  to   { opacity: 1; }
 }

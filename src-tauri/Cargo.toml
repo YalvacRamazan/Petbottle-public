@@ -30,9 +30,12 @@ pulldown-cmark = "0.10"
 # UUID Create
 uuid = { version = "1", features = ["v4"] }
 
-# Thread-safe state yonetimi icin
-parking_lot = "0.12"
 dirs = "6.0.0"
 tauri-plugin-dialog = "2.6.0"
 tauri-plugin-fs = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
 

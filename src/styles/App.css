@@ -1,5 +1,42 @@
 /* App.css - Specific Overrides for PetBottle-Clean React App */
-/* Copied from index2.html demo specific overrides */
+
+/* Suppress all transitions/animations during initial boot, theme switches, and active bar resizing */
+html.app-booting,
+html.app-booting *,
+html.app-booting *::before,
+html.app-booting *::after,
+body.theme-switching,
+body.theme-switching *,
+body.theme-switching *::before,
+body.theme-switching *::after {
+  transition: none !important;
+  animation: none !important;
+}
+
+body.is-resizing-x,
+body.is-resizing-x *,
+body.is-resizing-x *::before,
+body.is-resizing-x *::after {
+  transition: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: col-resize !important;
+}
+
+body.is-resizing-y,
+body.is-resizing-y *,
+body.is-resizing-y *::before,
+body.is-resizing-y *::after {
+  transition: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: row-resize !important;
+}
+
+body.is-resizing-x iframe,
+body.is-resizing-y iframe {
+  pointer-events: none;
+}
 
 body {
   margin: 0;
@@ -7,50 +44,66 @@ body {
   font-family: var(--font-main);
   background-color: var(--bg-body, var(--bg-sidebar));
   color: var(--text-main);
-  transition: background-color var(--transition-normal), color var(--transition-normal);
 }
 
 /* Custom Layout Adjustments */
 .app-container {
+  position: relative;
   display: flex !important;
   flex-direction: row;
   height: 100vh;
-  gap: 25px;
+  width: 100vw;
+  overflow: hidden;
   padding-right: 25px;
   background-color: var(--bg-body);
 }
 
-/* Sidebar Transitions */
-.app-container.sidebar-collapsed {
-  gap: 0;
-  padding-left: 50px;
-}
-
+/* Sidebar: GPU-composited slide via transform + opacity (zero 60fps layout reflow) */
 .sidebar {
-  flex: 0 0 var(--sidebar-width, 260px);
-  min-width: var(--sidebar-width, 260px);
-  transition: all var(--transition-smooth);
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 0;
+  width: var(--sidebar-width, 260px);
+  height: auto;
+  z-index: 20;
   border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
-  margin: 10px 0 10px 0;
   box-shadow: var(--shadow-sm);
+  transform: translateX(0);
+  opacity: 1;
+  visibility: visible;
+  contain: layout style;
+  transition:
+    transform 0.2s cubic-bezier(0.2, 0, 0, 1),
+    opacity 0.18s ease,
+    visibility 0s linear 0s;
 }
 
 .app-container.sidebar-collapsed .sidebar {
-  flex: 0 0 0px;
-  min-width: 0px;
   transform: translateX(-100%);
   opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    transform 0.2s cubic-bezier(0.2, 0, 0, 1),
+    opacity 0.16s ease,
+    visibility 0s linear 0.2s;
 }
 
 .main-content {
-  flex: 1;
+  flex: 1 1 0%;
   min-width: 0;
+  margin: 10px 0 10px calc(var(--sidebar-width, 260px) + 25px);
+  height: calc(100vh - 20px);
   background-color: var(--bg-app);
   border-radius: var(--radius-lg);
-  margin: 10px 0;
   box-shadow: var(--shadow-sm);
   border: 1px solid var(--border-subtle);
-  transition: all var(--transition-smooth);
+  contain: layout style;
+}
+
+.app-container.sidebar-collapsed .main-content {
+  margin-left: 50px;
 }
 
 /* Floating Re-open Toggle */
@@ -64,14 +117,96 @@ body {
   gap: 15px;
   opacity: 0;
   visibility: hidden;
-  transform: translateX(-20px);
-  transition: all var(--transition-smooth);
+  pointer-events: none;
+  transform: translateX(-12px);
+  transition:
+    transform 0.18s cubic-bezier(0.2, 0, 0, 1),
+    opacity 0.16s ease,
+    visibility 0s linear 0.18s;
 }
 
 .app-container.sidebar-collapsed .floating-toggle {
   opacity: 1;
   visibility: visible;
+  pointer-events: auto;
   transform: translateX(0);
+  transition:
+    transform 0.18s cubic-bezier(0.2, 0, 0, 1),
+    opacity 0.16s ease,
+    visibility 0s linear 0s;
+}
+
+/* Interactive Resize Handles (Sidebar & Topbar) */
+.sidebar-resize-handle {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  right: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 25;
+  outline: none;
+  touch-action: none;
+}
+
+.sidebar-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: var(--radius-full);
+  background-color: transparent;
+  transition: background-color 0.12s ease;
+}
+
+.sidebar-resize-handle:hover::after,
+.sidebar-resize-handle:focus-visible::after,
+.sidebar-resize-handle.active::after {
+  background-color: var(--brand-main);
+}
+
+.topbar-resize-handle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 8px;
+  cursor: row-resize;
+  z-index: 15;
+  outline: none;
+  touch-action: none;
+}
+
+.topbar-resize-handle::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 50%;
+  height: 2px;
+  transform: translateY(-50%);
+  border-radius: var(--radius-full);
+  background-color: transparent;
+  transition: background-color 0.12s ease;
+}
+
+.topbar-resize-handle:hover::after,
+.topbar-resize-handle:focus-visible::after,
+.topbar-resize-handle.active::after {
+  background-color: var(--brand-main);
+}
+
+@media (max-width: 768px) {
+  .sidebar {
+    max-width: 85vw;
+  }
+
+  .main-content {
+    margin-left: 50px;
+  }
 }
 
 /* Editor Wrapper Adjustment */
@@ -149,24 +284,31 @@ body {
   opacity: 1 !important;
 }
 
-/* Settings Modal Overrides from index2.html */
+/* Settings & Confirm Modal Overlays (no backdrop-filter; GPU opacity/transform only) */
 .settings-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(4px);
+  background: rgba(0, 0, 0, 0.52);
   z-index: 9999;
   display: flex;
   align-items: center;
   justify-content: center;
-  opacity: 0;
-  visibility: hidden;
-  transition: all var(--transition-normal);
+  opacity: 1;
+  visibility: visible;
+  contain: layout style;
+  animation: fadeIn 0.15s ease-out;
+  transition: opacity 0.15s ease-out;
 }
 
 .settings-overlay.open {
   opacity: 1;
   visibility: visible;
+}
+
+.settings-overlay.closed {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .settings-modal {
@@ -177,8 +319,12 @@ body {
   border-radius: var(--radius-lg);
   padding: var(--space-6);
   box-shadow: var(--shadow-lg);
-  transform: scale(0.95) translateY(10px);
-  transition: all var(--transition-normal);
+  contain: layout style paint;
+  transform: scale(1) translateY(0);
+  animation: slideUp 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  transition:
+    transform 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.15s ease-out;
 }
 
 .settings-overlay.open .settings-modal {

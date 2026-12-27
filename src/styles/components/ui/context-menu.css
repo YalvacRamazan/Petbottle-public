@@ -7,21 +7,12 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
 
-  background-color: rgba(255, 255, 255, 0.85);
-  backdrop-filter: var(--backdrop-blur);
-
-  box-shadow:
-    var(--shadow-md),
-    0 10px 30px rgba(0, 0, 0, 0.1);
+  background-color: var(--bg-panel);
+  box-shadow: var(--shadow-md);
+  contain: layout style paint;
 
   transform-origin: top left;
-  animation: menuPop 0.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-@media (prefers-color-scheme: dark) {
-  .context-menu {
-    background-color: rgba(30, 30, 30, 0.85);
-  }
+  animation: menuPop 0.14s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .menu-item {

@@ -41,3 +41,14 @@ export interface FileInfo {
   too_large: boolean;
   is_executable: boolean;
 }
+
+export interface OpenFileResult {
+  info: FileInfo;
+  content: string | null;
+}
+
+export interface BootstrapResult {
+  workspacePath: string;
+  files: FileNode[];
+  initialFile: OpenFileResult | null;
+}

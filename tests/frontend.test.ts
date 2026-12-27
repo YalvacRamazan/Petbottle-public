@@ -14,6 +14,26 @@ import {
   restoreLineEndings,
   MAX_HIGHLIGHT_CHARS,
 } from "../src/utils/fileTypes.ts";
+import { lowlight, ensureLowlightLanguage } from "../src/utils/lowlight.ts";
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  DEFAULT_TOPBAR_HEIGHT,
+  MAX_SIDEBAR_WIDTH,
+  MAX_TOPBAR_HEIGHT,
+  MIN_SIDEBAR_WIDTH,
+  MIN_TOPBAR_HEIGHT,
+  SIDEBAR_WIDTH_STORAGE_KEY,
+  TOPBAR_HEIGHT_STORAGE_KEY,
+  clampSidebarWidth,
+  clampTopbarHeight,
+  getMaxSidebarWidth,
+  parseStoredNumber,
+  readStoredSidebarWidth,
+  readStoredTopbarHeight,
+  resolveSidebarKeyboardWidth,
+  resolveTopbarKeyboardHeight,
+  writeStoredDimension,
+} from "../src/utils/layoutResize.ts";
 
 const parseDom = (html: string) => domino.createDocument(html) as unknown as Document;
 
@@ -214,4 +234,100 @@ test("normalizeLineEndings and restoreLineEndings preserve CRLF and LF accuratel
   assert.equal(legacyCr.normalized, "a\nb");
 
   assert.ok(MAX_HIGHLIGHT_CHARS <= 50_000);
+});
+
+test("shared lowlight registers core languages eagerly and loads extra languages on demand", async () => {
+  assert.equal(lowlight.registered("typescript"), true);
+  assert.equal(lowlight.registered("rust"), true);
+  assert.equal(lowlight.registered("markdown"), true);
+  assert.equal(lowlight.registered("nonexistent-lang-xyz"), false);
+
+  const loadedGo = await ensureLowlightLanguage("go");
+  assert.equal(loadedGo, true);
+  assert.equal(lowlight.registered("go"), true);
+
+  const loadedUnknown = await ensureLowlightLanguage("nonexistent-lang-xyz");
+  assert.equal(loadedUnknown, false);
+});
+
+test("layoutResize clamps sidebar width and topbar height cleanly across viewports", () => {
+  assert.equal(getMaxSidebarWidth(1400), MAX_SIDEBAR_WIDTH);
+  assert.equal(getMaxSidebarWidth(800), 440);
+  assert.equal(getMaxSidebarWidth(280), MIN_SIDEBAR_WIDTH);
+  assert.equal(getMaxSidebarWidth(undefined), MAX_SIDEBAR_WIDTH);
+
+  assert.equal(clampSidebarWidth(120, 1400), MIN_SIDEBAR_WIDTH);
+  assert.equal(clampSidebarWidth(700, 1400), MAX_SIDEBAR_WIDTH);
+  assert.equal(clampSidebarWidth(480, 700), 385);
+  assert.equal(clampSidebarWidth(299.6, 1400), 300);
+  assert.equal(clampSidebarWidth(Number.NaN, 1400), DEFAULT_SIDEBAR_WIDTH);
+
+  assert.equal(clampTopbarHeight(20), MIN_TOPBAR_HEIGHT);
+  assert.equal(clampTopbarHeight(140), MAX_TOPBAR_HEIGHT);
+  assert.equal(clampTopbarHeight(63.4), 63);
+  assert.equal(clampTopbarHeight(Number.POSITIVE_INFINITY), DEFAULT_TOPBAR_HEIGHT);
+});
+
+test("layoutResize parses, reads, and writes stored dimensions safely", () => {
+  assert.equal(parseStoredNumber(null), null);
+  assert.equal(parseStoredNumber("   "), null);
+  assert.equal(parseStoredNumber("abc"), null);
+  assert.equal(parseStoredNumber("Infinity"), null);
+  assert.equal(parseStoredNumber(" 312 "), 312);
+
+  const backing = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      backing.set(k, v);
+    },
+  };
+
+  assert.equal(readStoredSidebarWidth(mockStorage, 1200), DEFAULT_SIDEBAR_WIDTH);
+  assert.equal(readStoredTopbarHeight(mockStorage), DEFAULT_TOPBAR_HEIGHT);
+
+  writeStoredDimension(mockStorage, SIDEBAR_WIDTH_STORAGE_KEY, 410.4);
+  writeStoredDimension(mockStorage, TOPBAR_HEIGHT_STORAGE_KEY, 72.6);
+  assert.equal(backing.get(SIDEBAR_WIDTH_STORAGE_KEY), "410");
+  assert.equal(backing.get(TOPBAR_HEIGHT_STORAGE_KEY), "73");
+
+  assert.equal(readStoredSidebarWidth(mockStorage, 1200), 410);
+  assert.equal(readStoredSidebarWidth(mockStorage, 600), 330);
+  assert.equal(readStoredTopbarHeight(mockStorage), 73);
+
+  const throwingStorage = {
+    getItem: () => {
+      throw new Error("denied");
+    },
+    setItem: () => {
+      throw new Error("denied");
+    },
+  };
+  assert.equal(readStoredSidebarWidth(throwingStorage, 1200), DEFAULT_SIDEBAR_WIDTH);
+  assert.equal(readStoredTopbarHeight(throwingStorage), DEFAULT_TOPBAR_HEIGHT);
+  assert.doesNotThrow(() =>
+    writeStoredDimension(throwingStorage, SIDEBAR_WIDTH_STORAGE_KEY, 300)
+  );
+});
+
+test("layoutResize resolves keyboard shortcuts for sidebar and topbar handles", () => {
+  assert.equal(resolveSidebarKeyboardWidth(260, "ArrowRight", false, 1400), 272);
+  assert.equal(resolveSidebarKeyboardWidth(260, "ArrowLeft", false, 1400), 248);
+  assert.equal(resolveSidebarKeyboardWidth(260, "ArrowRight", true, 1400), 292);
+  assert.equal(resolveSidebarKeyboardWidth(260, "ArrowLeft", true, 1400), 228);
+  assert.equal(resolveSidebarKeyboardWidth(300, "Home", false, 1400), MIN_SIDEBAR_WIDTH);
+  assert.equal(resolveSidebarKeyboardWidth(300, "End", false, 800), 440);
+  assert.equal(resolveSidebarKeyboardWidth(380, "Enter", false, 1400), DEFAULT_SIDEBAR_WIDTH);
+  assert.equal(resolveSidebarKeyboardWidth(380, " ", false, 1400), DEFAULT_SIDEBAR_WIDTH);
+  assert.equal(resolveSidebarKeyboardWidth(380, "Tab", false, 1400), null);
+
+  assert.equal(resolveTopbarKeyboardHeight(52, "ArrowDown", false), 56);
+  assert.equal(resolveTopbarKeyboardHeight(52, "ArrowUp", false), 48);
+  assert.equal(resolveTopbarKeyboardHeight(52, "ArrowDown", true), 64);
+  assert.equal(resolveTopbarKeyboardHeight(52, "ArrowUp", true), 40);
+  assert.equal(resolveTopbarKeyboardHeight(70, "Home", false), MIN_TOPBAR_HEIGHT);
+  assert.equal(resolveTopbarKeyboardHeight(70, "End", false), MAX_TOPBAR_HEIGHT);
+  assert.equal(resolveTopbarKeyboardHeight(80, "Enter", false), DEFAULT_TOPBAR_HEIGHT);
+  assert.equal(resolveTopbarKeyboardHeight(80, " ", false), DEFAULT_TOPBAR_HEIGHT);
+  assert.equal(resolveTopbarKeyboardHeight(80, "Escape", false), null);
 });

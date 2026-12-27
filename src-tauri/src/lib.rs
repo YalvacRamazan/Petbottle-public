@@ -4,13 +4,67 @@ pub mod file_types; // Dosya turu siniflandirma ve ikili icerik algilama
 pub mod parser; // Markdown <--> Block donusumleri
 pub mod state; // Document state yonetimi
 
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::Duration;
+use tauri::Manager;
+
+pub struct AppLifecycleState {
+    pub cancel_io: Arc<AtomicBool>,
+}
+
+impl AppLifecycleState {
+    pub fn new() -> Self {
+        Self {
+            cancel_io: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl Default for AppLifecycleState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(AppLifecycleState::new())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .setup(|app| {
+            // Pre-warm canonical safe roots off the UI thread during startup
+            tauri::async_runtime::spawn_blocking(commands::prewarm_safe_roots);
+
+            // Safety fallback: ensure main window never stays hidden if frontend JS fails to show it
+            let cancel_io = app.state::<AppLifecycleState>().cancel_io.clone();
+            if let Some(window) = app.get_webview_window("main") {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    if !cancel_io.load(Ordering::Relaxed)
+                        && matches!(window.is_visible(), Ok(false))
+                    {
+                        let _ = window.show();
+                    }
+                });
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if let Some(state) = window.try_state::<AppLifecycleState>() {
+                    state.cancel_io.store(true, Ordering::Relaxed);
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            commands::bootstrap_workspace,
+            commands::open_file,
             commands::list_files,
             commands::inspect_file,
             commands::get_default_path,

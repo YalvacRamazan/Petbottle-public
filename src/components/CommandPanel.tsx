@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, memo, useCallback } from "react";
+import { useState, useRef, useEffect, memo, useCallback, useMemo } from "react";
 import { BlockTypeOption } from "../types";
 import { BLOCK_TYPES } from "../constants/blocks";
 import { stepCyclicIndex } from "../utils/editorHelpers";
@@ -7,152 +7,183 @@ interface CommandPanelProps {
   isOpen: boolean;
   position: { top: number; left: number };
   onSelect: (option: BlockTypeOption) => void;
-  onClose: () => void;
+  onClose: (restoreFocus?: boolean) => void;
 }
+
+const PANEL_WIDTH = 420;
+const PANEL_MAX_HEIGHT = 450;
+const MARGIN = 8;
 
 export const CommandPanel = memo(({ isOpen, position, onSelect, onClose }: CommandPanelProps) => {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [searchText, setSearchText] = useState("");
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== "undefined" ? window.innerWidth : 1280,
+    height: typeof window !== "undefined" ? window.innerHeight : 800,
+  }));
+
   const panelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
 
-  // Filtreleme - useMemo ile optimize
-  const filteredTypes = React.useMemo(() =>
-    BLOCK_TYPES.filter(item =>
-      item.label.toLowerCase().includes(searchText.toLowerCase())
-    ),
-    [searchText]
-  );
+  const filteredTypes = useMemo(() => {
+    const query = searchText.trim().toLowerCase();
+    if (!query) return BLOCK_TYPES;
+    return BLOCK_TYPES.filter((item) => item.label.toLowerCase().includes(query));
+  }, [searchText]);
 
-  // Seçili öğeyi görünür yap (scroll into view)
+  const selectedIndexRef = useRef(selectedIndex);
+  const filteredTypesRef = useRef(filteredTypes);
+  const onSelectRef = useRef(onSelect);
+  const onCloseRef = useRef(onClose);
+  selectedIndexRef.current = selectedIndex;
+  filteredTypesRef.current = filteredTypes;
+  onSelectRef.current = onSelect;
+  onCloseRef.current = onClose;
+
+  // Instant scroll into view so rapid arrow key repeats never stack smooth animations
   const scrollSelectedIntoView = useCallback((index: number) => {
     const element = itemRefs.current[index];
     if (element && listRef.current) {
       element.scrollIntoView({
-        behavior: "smooth",
-        block: "nearest"
+        behavior: "auto",
+        block: "nearest",
       });
     }
   }, []);
 
-  // Klavye navigasyonu - optimize edildi
+  // Cache viewport bounds on open and resize instead of reading innerWidth/Height during render
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const syncViewport = () => {
+      setViewport({
+        width: window.innerWidth,
+        height: window.innerHeight,
+      });
+    };
+
+    syncViewport();
+    window.addEventListener("resize", syncViewport, { passive: true });
+    return () => window.removeEventListener("resize", syncViewport);
+  }, [isOpen]);
+
+  // Attach keyboard navigation listener ONCE per open (no churn on hover/arrow keys)
   useEffect(() => {
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const items = filteredTypesRef.current;
       switch (e.key) {
         case "ArrowDown":
           e.preventDefault();
-          if (filteredTypes.length === 0) break;
-          setSelectedIndex(prev => {
-            const newIndex = stepCyclicIndex(prev, filteredTypes.length, 1);
-            // Sonraki tick'te scroll
+          if (items.length === 0) break;
+          setSelectedIndex((prev) => {
+            const newIndex = stepCyclicIndex(prev, items.length, 1);
+            selectedIndexRef.current = newIndex;
             requestAnimationFrame(() => scrollSelectedIntoView(newIndex));
             return newIndex;
           });
           break;
         case "ArrowUp":
           e.preventDefault();
-          if (filteredTypes.length === 0) break;
-          setSelectedIndex(prev => {
-            const newIndex = stepCyclicIndex(prev, filteredTypes.length, -1);
+          if (items.length === 0) break;
+          setSelectedIndex((prev) => {
+            const newIndex = stepCyclicIndex(prev, items.length, -1);
+            selectedIndexRef.current = newIndex;
             requestAnimationFrame(() => scrollSelectedIntoView(newIndex));
             return newIndex;
           });
           break;
         case "Enter":
           e.preventDefault();
-          if (filteredTypes[selectedIndex]) {
-            onSelect(filteredTypes[selectedIndex]);
+          if (items[selectedIndexRef.current]) {
+            onSelectRef.current(items[selectedIndexRef.current]);
           }
           break;
         case "Escape":
           e.preventDefault();
-          onClose();
+          onCloseRef.current(true);
           break;
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, selectedIndex, filteredTypes, onSelect, onClose, scrollSelectedIntoView]);
+  }, [isOpen, scrollSelectedIntoView]);
 
-  // Index ve searchText sıfırla
+  // Reset selected index when search filter changes
   useEffect(() => {
     setSelectedIndex(0);
-    // Refs dizisini sıfırla
-    itemRefs.current = [];
+    selectedIndexRef.current = 0;
   }, [searchText]);
 
-  // Panel açıldığında sıfırla
+  // Reset panel state on open
   useEffect(() => {
     if (isOpen) {
       setSearchText("");
       setSelectedIndex(0);
-      itemRefs.current = [];
+      selectedIndexRef.current = 0;
     }
   }, [isOpen]);
 
-  // Panel dışı tıklama
+  // Outside click closes panel without stealing focus back to the editor
   useEffect(() => {
     if (!isOpen) return;
 
     const handleClickOutside = (e: MouseEvent) => {
       if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
-        onClose();
+        onCloseRef.current(false);
       }
     };
 
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [isOpen, onClose]);
+  }, [isOpen]);
+
+  const panelPosition = useMemo(() => {
+    const viewportW = viewport.width;
+    const viewportH = viewport.height;
+
+    let clampedLeft = position.left;
+    if (clampedLeft + PANEL_WIDTH + MARGIN > viewportW) {
+      clampedLeft = viewportW - PANEL_WIDTH - MARGIN;
+    }
+    if (clampedLeft < MARGIN) {
+      clampedLeft = MARGIN;
+    }
+
+    let clampedTop = position.top;
+    const spaceBelow = viewportH - position.top;
+    const spaceAbove = position.top;
+
+    if (spaceBelow < PANEL_MAX_HEIGHT + MARGIN && spaceAbove > spaceBelow) {
+      clampedTop = Math.max(MARGIN, position.top - PANEL_MAX_HEIGHT);
+    } else {
+      clampedTop = Math.min(position.top, viewportH - PANEL_MAX_HEIGHT - MARGIN);
+      if (clampedTop < MARGIN) {
+        clampedTop = MARGIN;
+      }
+    }
+
+    return { top: clampedTop, left: clampedLeft };
+  }, [position.left, position.top, viewport.width, viewport.height]);
 
   if (!isOpen) return null;
 
-  // Viewport sinir kontrolu (clamping)
-  const PANEL_WIDTH = 420;
-  const PANEL_MAX_HEIGHT = 450;
-  const MARGIN = 8;
-
-  const viewportW = window.innerWidth;
-  const viewportH = window.innerHeight;
-
-  // Yatay clamp: panelin saga tasmamasi icin
-  let clampedLeft = position.left;
-  if (clampedLeft + PANEL_WIDTH + MARGIN > viewportW) {
-    clampedLeft = viewportW - PANEL_WIDTH - MARGIN;
-  }
-  if (clampedLeft < MARGIN) {
-    clampedLeft = MARGIN;
-  }
-
-  // Dikey clamp: asagida yer yoksa yukari ac
-  let clampedTop = position.top;
-  const spaceBelow = viewportH - position.top;
-  const spaceAbove = position.top;
-
-  if (spaceBelow < PANEL_MAX_HEIGHT + MARGIN && spaceAbove > spaceBelow) {
-    // Yukarida daha fazla yer var — paneli yukariya dogru ac
-    clampedTop = Math.max(MARGIN, position.top - PANEL_MAX_HEIGHT);
-  } else {
-    // Asagida ac ama viewport disina cikmasin
-    clampedTop = Math.min(position.top, viewportH - PANEL_MAX_HEIGHT - MARGIN);
-    if (clampedTop < MARGIN) {
-      clampedTop = MARGIN;
-    }
-  }
+  // Trim stale ref entries during render (avoids wiping commit-phase refs in useEffect)
+  itemRefs.current.length = filteredTypes.length;
 
   return (
     <>
-      <div className="command-backdrop" onClick={onClose} />
+      <div className="command-backdrop" />
       <div
         ref={panelRef}
         className="command-panel"
         style={{
           position: "fixed",
-          top: clampedTop,
-          left: clampedLeft,
+          top: panelPosition.top,
+          left: panelPosition.left,
         }}
       >
         <div className="command-search-container">
@@ -169,10 +200,17 @@ export const CommandPanel = memo(({ isOpen, position, onSelect, onClose }: Comma
           {filteredTypes.map((item, index) => (
             <div
               key={item.type + (item.depth || "")}
-              ref={(el) => { itemRefs.current[index] = el; }}
+              ref={(el) => {
+                itemRefs.current[index] = el;
+              }}
               className={`command-item ${selectedIndex === index ? "selected" : ""}`}
               onClick={() => onSelect(item)}
-              onMouseEnter={() => setSelectedIndex(index)}
+              onMouseEnter={() => {
+                if (selectedIndexRef.current !== index) {
+                  selectedIndexRef.current = index;
+                  setSelectedIndex(index);
+                }
+              }}
             >
               <div className="command-icon">{item.icon}</div>
               <div className="command-details">

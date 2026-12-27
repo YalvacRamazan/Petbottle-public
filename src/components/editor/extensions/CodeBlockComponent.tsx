@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { NodeViewWrapper, NodeViewContent, type NodeViewProps } from "@tiptap/react";
 
 const CODE_LANGUAGES = [
@@ -13,7 +14,7 @@ const CODE_LANGUAGES = [
   { value: "markdown", label: "Markdown" },
 ];
 
-export const CodeBlockComponent = ({ node, updateAttributes }: NodeViewProps) => {
+export const CodeBlockComponent = memo(({ node, updateAttributes }: NodeViewProps) => {
   const language = (node.attrs.language as string) || "plaintext";
 
   return (
@@ -37,4 +38,4 @@ export const CodeBlockComponent = ({ node, updateAttributes }: NodeViewProps) =>
       </pre>
     </NodeViewWrapper>
   );
-};
+});

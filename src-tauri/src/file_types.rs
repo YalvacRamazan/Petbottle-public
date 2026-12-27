@@ -81,16 +81,56 @@ fn classify_known_extension(ext: &str) -> ExtensionClassification {
 }
 
 fn classify_special_filename(file_name: &str) -> ExtensionClassification {
-    let lower = file_name.to_ascii_lowercase();
-    match lower.as_str() {
-        "makefile" | "gnumakefile" | "dockerfile" | "containerfile" | "vagrantfile"
-        | "procfile" | "gemfile" | "rakefile" | "justfile" | "cmakelists.txt" | "caddyfile" => {
-            ExtensionClassification::Known(FileCategory::Code)
-        }
-        "readme" | "license" | "licence" | "notice" | "authors" | "changelog" | "todo"
-        | "copying" | "contributing" => ExtensionClassification::Known(FileCategory::Text),
-        _ => ExtensionClassification::Unknown,
+    if file_name.eq_ignore_ascii_case("makefile")
+        || file_name.eq_ignore_ascii_case("gnumakefile")
+        || file_name.eq_ignore_ascii_case("dockerfile")
+        || file_name.eq_ignore_ascii_case("containerfile")
+        || file_name.eq_ignore_ascii_case("vagrantfile")
+        || file_name.eq_ignore_ascii_case("procfile")
+        || file_name.eq_ignore_ascii_case("gemfile")
+        || file_name.eq_ignore_ascii_case("rakefile")
+        || file_name.eq_ignore_ascii_case("justfile")
+        || file_name.eq_ignore_ascii_case("cmakelists.txt")
+        || file_name.eq_ignore_ascii_case("caddyfile")
+    {
+        return ExtensionClassification::Known(FileCategory::Code);
     }
+
+    if file_name.eq_ignore_ascii_case("readme")
+        || file_name.eq_ignore_ascii_case("license")
+        || file_name.eq_ignore_ascii_case("licence")
+        || file_name.eq_ignore_ascii_case("notice")
+        || file_name.eq_ignore_ascii_case("authors")
+        || file_name.eq_ignore_ascii_case("changelog")
+        || file_name.eq_ignore_ascii_case("todo")
+        || file_name.eq_ignore_ascii_case("copying")
+        || file_name.eq_ignore_ascii_case("contributing")
+    {
+        return ExtensionClassification::Known(FileCategory::Text);
+    }
+
+    ExtensionClassification::Unknown
+}
+
+/// Extracts the lowercase extension and classifies the path in a single pass,
+/// avoiding redundant per-file allocations during directory tree traversal.
+pub fn classify_and_extract_ext(path: &Path) -> (Option<String>, ExtensionClassification) {
+    let ext = extract_extension_lower(path);
+
+    // Check special filenames (e.g. CMakeLists.txt, Makefile) before extension fallback
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        let by_name = classify_special_filename(name);
+        if by_name != ExtensionClassification::Unknown {
+            return (ext, by_name);
+        }
+    }
+
+    let classification = match ext.as_deref() {
+        Some(e) => classify_known_extension(e),
+        None => ExtensionClassification::Unknown,
+    };
+
+    (ext, classification)
 }
 
 pub fn classify_path(path: &Path) -> ExtensionClassification {
@@ -109,6 +149,15 @@ pub fn classify_path(path: &Path) -> ExtensionClassification {
     ExtensionClassification::Unknown
 }
 
+pub fn tree_extension_and_category(path: &Path) -> (Option<String>, FileCategory) {
+    let (ext, classification) = classify_and_extract_ext(path);
+    let category = match classification {
+        ExtensionClassification::Known(cat) => cat,
+        ExtensionClassification::Unknown => FileCategory::Binary,
+    };
+    (ext, category)
+}
+
 pub fn category_for_tree(path: &Path) -> FileCategory {
     match classify_path(path) {
         ExtensionClassification::Known(cat) => cat,
@@ -118,6 +167,15 @@ pub fn category_for_tree(path: &Path) -> FileCategory {
 
 /// Returns true if opening the file with the OS shell could directly execute code.
 pub fn is_dangerous_executable(path: &Path) -> bool {
+    is_dangerous_executable_with_meta(path, None)
+}
+
+/// Same as `is_dangerous_executable`, accepting already-fetched `Metadata` to avoid
+/// an extra `symlink_metadata` syscall on Unix.
+pub fn is_dangerous_executable_with_meta(
+    path: &Path,
+    metadata: Option<&std::fs::Metadata>,
+) -> bool {
     if let Some(ext) = extract_extension_lower(path) {
         if matches!(
             ext.as_str(),
@@ -155,7 +213,15 @@ pub fn is_dangerous_executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
+        let owned_meta;
+        let meta = match metadata {
+            Some(m) => Some(m),
+            None => {
+                owned_meta = std::fs::symlink_metadata(path).ok();
+                owned_meta.as_ref()
+            }
+        };
+        if let Some(meta) = meta {
             if meta.is_file() && (meta.permissions().mode() & 0o111) != 0 {
                 // Only flag executable bit for non-media / non-doc files or extensionless binaries
                 if let ExtensionClassification::Known(cat) = classify_path(path) {

@@ -1,4 +1,5 @@
-[data-theme="ocean"] {
+:root[data-theme="ocean"],
+body[data-theme="ocean"] {
   --bg-body: oklch(0.1 0.02 230);
   --bg-app: oklch(0.14 0.02 230);
   --bg-sidebar: oklch(0.12 0.02 230);

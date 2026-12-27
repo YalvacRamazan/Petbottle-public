@@ -21,7 +21,7 @@
     box-shadow: var(--shadow-md);
     padding: var(--space-8);
     box-sizing: border-box;
-    animation: fade-in var(--transition-normal) ease-out;
+    animation: fadeIn var(--transition-normal) ease-out;
 }
 
 .auth-header {

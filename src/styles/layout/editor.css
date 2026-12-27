@@ -20,13 +20,7 @@
   max-width: var(--max-content-width);
 
   padding-inline: clamp(var(--space-4), 5vw, var(--space-8));
-  padding-block: var(--space-8) var(--space-xl);
-
-  container-type: inline-size;
-  container-name: editor;
-
-  content-visibility: auto;
-  contain-intrinsic-size: 0 500px;
+  padding-block: var(--space-8);
 }
 
 .document-title {

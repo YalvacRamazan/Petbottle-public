@@ -44,7 +44,9 @@
   border-radius: var(--radius-sm);
   cursor: pointer;
 
-  transition: all var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
 
   display: grid;
   place-content: center;

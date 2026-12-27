@@ -2,8 +2,9 @@
 // PetBottle - React Frontend (Multi-Filetype Workspace + Tiptap Editor)
 // ============================================================================
 
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, lazy, Suspense, memo } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { desktopDir } from "@tauri-apps/api/path";
 import {
@@ -21,17 +22,200 @@ import {
 } from "lucide-react";
 
 import { Sidebar } from "./Sidebar";
-import { Paylas } from "./Paylas";
-import { TiptapEditor } from "./components/editor/TiptapEditor";
-import { CodeTextEditor } from "./components/editor/CodeTextEditor";
-import { MediaPreview } from "./components/viewer/MediaPreview";
-import { BinaryFileCard } from "./components/viewer/BinaryFileCard";
+import { TopbarResizeHandle } from "./components/layout/ResizeHandles";
 
 import "./styles/main.css";
 import "./styles/App.css";
 
-import type { ThemeName, FileNode, FileInfo } from "./types";
+import type {
+  ThemeName,
+  FileNode,
+  FileInfo,
+  OpenFileResult,
+  BootstrapResult,
+} from "./types";
 import { findPreferredInitialFile, getFileCategoryLabel } from "./utils/fileTypes";
+
+// Lazy-load heavy views so startup doesn't parse/evaluate SignalR, Tiptap, lowlight, or media viewers up front
+const Paylas = lazy(() => import("./Paylas").then((m) => ({ default: m.Paylas })));
+const TiptapEditor = lazy(() =>
+  import("./components/editor/TiptapEditor").then((m) => ({ default: m.TiptapEditor }))
+);
+const CodeTextEditor = lazy(() =>
+  import("./components/editor/CodeTextEditor").then((m) => ({ default: m.CodeTextEditor }))
+);
+const MediaPreview = lazy(() =>
+  import("./components/viewer/MediaPreview").then((m) => ({ default: m.MediaPreview }))
+);
+const BinaryFileCard = lazy(() =>
+  import("./components/viewer/BinaryFileCard").then((m) => ({ default: m.BinaryFileCard }))
+);
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function isUnknownCommandError(err: unknown): boolean {
+  const msg = String(err ?? "").toLowerCase();
+  return msg.includes("not found") || msg.includes("unknown command");
+}
+
+// Isolated modal & toast components so their JSX stays clean and conditionally mounted
+const SettingsModal = memo(({
+  theme,
+  onChangeTheme,
+  onClose,
+}: {
+  theme: ThemeName;
+  onChangeTheme: (theme: ThemeName) => void;
+  onClose: () => void;
+}) => (
+  <div className="settings-overlay open" onClick={onClose}>
+    <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: "24px",
+          borderBottom: "1px solid var(--border-subtle)",
+          paddingBottom: "12px",
+        }}
+      >
+        <h2 style={{ margin: 0, fontSize: "1.25rem" }}>Account Settings</h2>
+        <button className="btn btn-icon btn-ghost" onClick={onClose} title="Close">
+          <XIcon size={16} />
+        </button>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+        <div>
+          <label
+            style={{
+              fontSize: "12px",
+              fontWeight: 500,
+              color: "var(--text-muted)",
+              display: "block",
+              marginBottom: "4px",
+            }}
+          >
+            Theme Profile
+          </label>
+          <select
+            className="form-input"
+            value={theme}
+            onChange={(e) => onChangeTheme(e.target.value as ThemeName)}
+          >
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+            <option value="forest">Forest</option>
+            <option value="ocean">Ocean</option>
+            <option value="sunset">Sunset</option>
+          </select>
+        </div>
+      </div>
+    </div>
+  </div>
+));
+
+const ConfirmDialog = memo(({
+  message,
+  onConfirm,
+  onCancel,
+}: {
+  message: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) => (
+  <div className="settings-overlay open" onClick={onCancel}>
+    <div
+      className="settings-modal confirm-modal"
+      onClick={(e) => e.stopPropagation()}
+      style={{ maxWidth: "400px", display: "flex", flexDirection: "column", gap: "20px" }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+        <div
+          style={{
+            padding: "10px",
+            backgroundColor: "rgba(239, 68, 68, 0.1)",
+            color: "#ef4444",
+            borderRadius: "50%",
+          }}
+        >
+          <Trash2 size={24} />
+        </div>
+        <h3 style={{ margin: 0, fontSize: "18px", fontWeight: 600 }}>Silme Onayı</h3>
+      </div>
+      <p
+        style={{
+          margin: 0,
+          fontSize: "14px",
+          color: "var(--text-secondary)",
+          lineHeight: 1.5,
+        }}
+      >
+        {message}
+      </p>
+      <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end", marginTop: "10px" }}>
+        <button className="btn btn-secondary" onClick={onCancel}>
+          İptal
+        </button>
+        <button
+          className="btn btn-primary"
+          style={{ backgroundColor: "var(--danger-main, #ef4444)", borderColor: "transparent" }}
+          onClick={() => {
+            onConfirm();
+            onCancel();
+          }}
+        >
+          Sil
+        </button>
+      </div>
+    </div>
+  </div>
+));
+
+const ToastBanner = memo(({
+  message,
+  type,
+  isClosing,
+}: {
+  message: string;
+  type: "success" | "error" | "info";
+  isClosing: boolean;
+}) => (
+  <div className="toast-container">
+    <div className={`toast toast-${type} ${isClosing ? "closing" : ""}`}>
+      <div className="toast-icon">
+        {type === "success" ? (
+          <CheckIcon size={14} />
+        ) : type === "error" ? (
+          <XIcon size={14} />
+        ) : (
+          <Info size={14} />
+        )}
+      </div>
+      <div className="toast-content">
+        <div className="toast-message">{message}</div>
+      </div>
+    </div>
+  </div>
+));
+
+const EDITOR_SLOT_VISIBLE_STYLE: React.CSSProperties = {
+  display: "flex",
+  flex: 1,
+  minHeight: 0,
+  flexDirection: "column",
+};
+
+const EDITOR_SLOT_HIDDEN_STYLE: React.CSSProperties = {
+  display: "none",
+};
+
+const EDITOR_WRAPPER_FLEX_STYLE: React.CSSProperties = {
+  flex: 1,
+  minHeight: 0,
+};
 
 function App() {
   const [activeTab, setActiveTab] = useState<"editor" | "share">("editor");
@@ -39,7 +223,10 @@ function App() {
   // Workspace & File State
   const [path, setPath] = useState("");
   const [files, setFiles] = useState<FileNode[]>([]);
+  // `selectedFile` updates optimistically for instant sidebar highlight;
+  // `loadedFilePath` tracks the file currently loaded in the editor buffer.
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [loadedFilePath, setLoadedFilePath] = useState<string | null>(null);
   const [activeFileInfo, setActiveFileInfo] = useState<FileInfo | null>(null);
 
   // Document State (Text / Markdown / Code)
@@ -70,6 +257,7 @@ function App() {
   const [isToastClosing, setIsToastClosing] = useState(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const themeSwitchRafRef = useRef<number | null>(null);
 
   // Confirm Dialog State
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -77,25 +265,69 @@ function App() {
     onConfirm: () => void;
   } | null>(null);
 
-  // New File Input State
-  const [newFileName, setNewFileName] = useState("");
-  const [showNewFileInput, setShowNewFileInput] = useState(false);
-
   const canSaveActiveFile = Boolean(
-    selectedFile && activeFileInfo?.is_editable && !activeFileInfo.too_large
+    loadedFilePath && activeFileInfo?.is_editable && !activeFileInfo.too_large
   );
+
+  // Refs for referentially stable callbacks (prevents Sidebar & FileTreeNode memo invalidation)
+  const pathRef = useRef(path);
+  const selectedFileRef = useRef(selectedFile);
+  const loadedFilePathRef = useRef(loadedFilePath);
+  const isDirtyRef = useRef(isDirty);
+  const canSaveActiveFileRef = useRef(canSaveActiveFile);
+  pathRef.current = path;
+  selectedFileRef.current = selectedFile;
+  loadedFilePathRef.current = loadedFilePath;
+  isDirtyRef.current = isDirty;
+  canSaveActiveFileRef.current = canSaveActiveFile;
+
+  // ----------------------------------------------------------------------------
+  // STARTUP WINDOW REVEAL (paired with visible:false in tauri.conf.json & html.app-booting)
+  // ----------------------------------------------------------------------------
+
+  useEffect(() => {
+    let raf2: number | null = null;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        document.documentElement.classList.remove("app-booting");
+        if (isTauriRuntime()) {
+          getCurrentWindow()
+            .show()
+            .catch(() => {});
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2 !== null) cancelAnimationFrame(raf2);
+    };
+  }, []);
 
   // ----------------------------------------------------------------------------
   // TEMA YONETIMI
   // ----------------------------------------------------------------------------
 
   const changeTheme = useCallback((newTheme: ThemeName) => {
+    if (themeSwitchRafRef.current !== null) {
+      cancelAnimationFrame(themeSwitchRafRef.current);
+      themeSwitchRafRef.current = null;
+    }
+    document.body.classList.add("theme-switching");
+    document.documentElement.dataset.theme = newTheme;
     document.body.dataset.theme = newTheme;
     localStorage.setItem("theme", newTheme);
     setTheme(newTheme);
+
+    themeSwitchRafRef.current = requestAnimationFrame(() => {
+      themeSwitchRafRef.current = requestAnimationFrame(() => {
+        themeSwitchRafRef.current = null;
+        document.body.classList.remove("theme-switching");
+      });
+    });
   }, []);
 
   useEffect(() => {
+    document.documentElement.dataset.theme = theme;
     document.body.dataset.theme = theme;
   }, [theme]);
 
@@ -103,6 +335,7 @@ function App() {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (toastCloseTimerRef.current) clearTimeout(toastCloseTimerRef.current);
+      if (themeSwitchRafRef.current !== null) cancelAnimationFrame(themeSwitchRafRef.current);
     };
   }, []);
 
@@ -137,44 +370,72 @@ function App() {
 
   const clearActiveDocument = useCallback(() => {
     openRequestIdRef.current += 1;
+    selectedFileRef.current = null;
+    loadedFilePathRef.current = null;
+    isDirtyRef.current = false;
     setSelectedFile(null);
+    setLoadedFilePath(null);
     setActiveFileInfo(null);
     setLoadedContent("");
     currentContentRef.current = "";
     setIsDirty(false);
   }, []);
 
-  const loadFileIntoState = useCallback(async (filePath: string) => {
-    const requestId = ++openRequestIdRef.current;
-    let info = await invoke<FileInfo>("inspect_file", { path: filePath });
-    if (requestId !== openRequestIdRef.current) return;
-
-    let content = "";
-    if (info.is_editable && !info.too_large) {
-      try {
-        content = await invoke<string>("read_file_content", { path: info.path });
-      } catch {
-        // File passed initial 8 KB sniff but failed full UTF-8 validation:
-        // gracefully fall back to the binary metadata card with external open.
-        info = {
-          ...info,
-          category: "binary",
-          is_editable: false,
-          can_preview: false,
-        };
-        content = "";
-      }
-      if (requestId !== openRequestIdRef.current) return;
-    }
-
+  const applyOpenedFile = useCallback((info: FileInfo, content: string) => {
     currentContentRef.current = content;
+    selectedFileRef.current = info.path;
+    loadedFilePathRef.current = info.path;
+    isDirtyRef.current = false;
     setLoadedContent(content);
     setActiveFileInfo(info);
     setSelectedFile(info.path);
+    setLoadedFilePath(info.path);
     setMarkdownMode("rich");
     setFileLoadKey((k) => k + 1);
     setIsDirty(false);
   }, []);
+
+  const loadFileIntoState = useCallback(
+    async (filePath: string) => {
+      const requestId = ++openRequestIdRef.current;
+
+      // Prefer single-round-trip `open_file` command; fall back to legacy commands if unavailable
+      let info: FileInfo;
+      let content = "";
+
+      try {
+        const opened = await invoke<OpenFileResult>("open_file", { path: filePath });
+        if (requestId !== openRequestIdRef.current) return;
+        info = opened.info;
+        content = opened.content ?? "";
+      } catch (err) {
+        if (requestId !== openRequestIdRef.current) return;
+        if (!isUnknownCommandError(err)) {
+          throw err;
+        }
+        info = await invoke<FileInfo>("inspect_file", { path: filePath });
+        if (requestId !== openRequestIdRef.current) return;
+
+        if (info.is_editable && !info.too_large) {
+          try {
+            content = await invoke<string>("read_file_content", { path: info.path });
+          } catch {
+            info = {
+              ...info,
+              category: "binary",
+              is_editable: false,
+              can_preview: false,
+            };
+            content = "";
+          }
+          if (requestId !== openRequestIdRef.current) return;
+        }
+      }
+
+      applyOpenedFile(info, content);
+    },
+    [applyOpenedFile]
+  );
 
   const loadWorkspace = useCallback(
     async (targetPath: string) => {
@@ -184,6 +445,7 @@ function App() {
 
       setFiles(result);
       setPath(targetPath);
+      pathRef.current = targetPath;
       localStorage.setItem("petbottle_last_directory", targetPath);
 
       const firstFile = findPreferredInitialFile(result);
@@ -204,10 +466,37 @@ function App() {
 
   useEffect(() => {
     async function initApp() {
+      const wsRequestId = ++workspaceRequestIdRef.current;
       try {
         const savedPath = localStorage.getItem("petbottle_last_directory");
-        let targetPath: string | null = null;
 
+        // Prefer single-round-trip `bootstrap_workspace`; fall back to legacy waterfall if unavailable
+        try {
+          const boot = await invoke<BootstrapResult>("bootstrap_workspace", {
+            savedPath: savedPath ?? null,
+          });
+          if (wsRequestId !== workspaceRequestIdRef.current) return;
+
+          setFiles(boot.files);
+          setPath(boot.workspacePath);
+          pathRef.current = boot.workspacePath;
+          localStorage.setItem("petbottle_last_directory", boot.workspacePath);
+
+          if (boot.initialFile) {
+            applyOpenedFile(boot.initialFile.info, boot.initialFile.content ?? "");
+          } else {
+            clearActiveDocument();
+          }
+          return;
+        } catch (bootErr) {
+          if (wsRequestId !== workspaceRequestIdRef.current) return;
+          if (!isUnknownCommandError(bootErr)) {
+            throw bootErr;
+          }
+        }
+
+        // Legacy fallback waterfall
+        let targetPath: string | null = null;
         if (savedPath) {
           const exists = await invoke<boolean>("check_path_exists", { path: savedPath });
           if (exists) {
@@ -227,41 +516,45 @@ function App() {
     }
 
     initApp();
-  }, [loadWorkspace, showToastMessage]);
+  }, [applyOpenedFile, clearActiveDocument, loadWorkspace, showToastMessage]);
 
   const getFiles = useCallback(async (): Promise<FileNode[]> => {
-    if (!path) return [];
+    const currentPath = pathRef.current;
+    if (!currentPath) return [];
     try {
-      const result = await invoke<FileNode[]>("list_files", { path });
+      const result = await invoke<FileNode[]>("list_files", { path: currentPath });
       setFiles(result);
-      localStorage.setItem("petbottle_last_directory", path);
       return result;
     } catch (error) {
       console.error("Hata: ", error);
       return [];
     }
-  }, [path]);
+  }, []);
 
   // Persist unsaved edits of the currently open editable file (before switching file/workspace).
-  // Throws if saving fails so callers can abort instead of discarding edits.
-  const savePendingChanges = useCallback(async () => {
-    if (!canSaveActiveFile || !selectedFile || !isDirty) return;
-    const targetPath = selectedFile;
+  // Uses refs so callback identity stays stable across renders & edits.
+  const savePendingChanges = useCallback(async (explicitTargetPath?: string) => {
+    const targetPath = explicitTargetPath ?? loadedFilePathRef.current;
+    if (!canSaveActiveFileRef.current || !targetPath || !isDirtyRef.current) return;
+
     const requestSnapshot = openRequestIdRef.current;
     const pendingContent = flushEditorContentRef.current
       ? flushEditorContentRef.current()
       : currentContentRef.current;
+
     await invoke("save_file_content", {
       path: targetPath,
       content: pendingContent,
     });
+
     if (openRequestIdRef.current === requestSnapshot) {
       currentContentRef.current = pendingContent;
+      isDirtyRef.current = false;
       setIsDirty(false);
     }
-  }, [canSaveActiveFile, selectedFile, isDirty]);
+  }, []);
 
-  const handleChangeWorkspace = async () => {
+  const handleChangeWorkspace = useCallback(async () => {
     try {
       const startPath = await desktopDir();
       const selected = await open({
@@ -279,25 +572,54 @@ function App() {
       console.error("Çalışma alanı seçimi hatası:", error);
       showToastMessage("Çalışma alanı seçilemedi: " + error, "error");
     }
-  };
+  }, [savePendingChanges, loadWorkspace, showToastMessage]);
 
+  // Stable callback with optimistic sidebar highlight on click
   const openFile = useCallback(
     async (file: string) => {
-      if (file === selectedFile) {
+      const prevSelected = selectedFileRef.current;
+      const prevLoaded = loadedFilePathRef.current;
+      if (file === prevSelected && file === prevLoaded) {
         setActiveTab("editor");
         return;
       }
 
+      // Capture pending content synchronously BEFORE any async boundary
+      const shouldSavePrev = Boolean(
+        prevLoaded && canSaveActiveFileRef.current && isDirtyRef.current
+      );
+      const pendingContent = shouldSavePrev
+        ? flushEditorContentRef.current
+          ? flushEditorContentRef.current()
+          : currentContentRef.current
+        : null;
+
+      // Optimistically highlight clicked file immediately on frame 0
+      setSelectedFile(file);
+      selectedFileRef.current = file;
+      setActiveTab("editor");
+
       try {
-        await savePendingChanges();
+        if (shouldSavePrev && prevLoaded && pendingContent !== null) {
+          await invoke("save_file_content", {
+            path: prevLoaded,
+            content: pendingContent,
+          });
+          isDirtyRef.current = false;
+          setIsDirty(false);
+        }
         await loadFileIntoState(file);
-        setActiveTab("editor");
       } catch (error) {
         console.error("Dosya acilamadi:", error);
+        // Revert optimistic highlight if still pointing at the failed target
+        if (selectedFileRef.current === file) {
+          selectedFileRef.current = prevLoaded;
+          setSelectedFile(prevLoaded);
+        }
         showToastMessage("Dosya açılamadı: " + error, "error");
       }
     },
-    [selectedFile, savePendingChanges, loadFileIntoState, showToastMessage]
+    [loadFileIntoState, showToastMessage]
   );
 
   const handleOpenExternal = useCallback(
@@ -365,7 +687,7 @@ function App() {
         await invoke("delete_file", { directory: dirPath, filename });
         await getFiles();
 
-        if (selectedFile === fullPath) {
+        if (selectedFileRef.current === fullPath) {
           clearActiveDocument();
         }
 
@@ -375,7 +697,7 @@ function App() {
         showToastMessage("Dosya silinemedi: " + error, "error");
       }
     },
-    [selectedFile, getFiles, clearActiveDocument, showToastMessage]
+    [getFiles, clearActiveDocument, showToastMessage]
   );
 
   const createDirectory = useCallback(
@@ -411,9 +733,11 @@ function App() {
 
         const sep = dirPath.includes("\\") ? "\\" : "/";
         const deletedDir = `${dirPath.replace(/[/\\]+$/, "")}${sep}${dirname}`;
+        const currentSelected = selectedFileRef.current;
         if (
-          selectedFile &&
-          (selectedFile.startsWith(`${deletedDir}/`) || selectedFile.startsWith(`${deletedDir}\\`))
+          currentSelected &&
+          (currentSelected.startsWith(`${deletedDir}/`) ||
+            currentSelected.startsWith(`${deletedDir}\\`))
         ) {
           clearActiveDocument();
         }
@@ -424,7 +748,7 @@ function App() {
         showToastMessage("Klasör silinemedi: " + error, "error");
       }
     },
-    [selectedFile, getFiles, clearActiveDocument, showToastMessage]
+    [getFiles, clearActiveDocument, showToastMessage]
   );
 
   // ----------------------------------------------------------------------------
@@ -433,9 +757,9 @@ function App() {
 
   const saveFile = useCallback(
     async (overrideContent?: string) => {
-      if (!canSaveActiveFile || !selectedFile) return;
+      const targetPath = loadedFilePathRef.current;
+      if (!canSaveActiveFileRef.current || !targetPath) return;
 
-      const targetPath = selectedFile;
       const requestSnapshot = openRequestIdRef.current;
       const contentToSave =
         overrideContent !== undefined
@@ -451,7 +775,7 @@ function App() {
         });
         if (openRequestIdRef.current === requestSnapshot) {
           currentContentRef.current = contentToSave;
-          setLoadedContent(contentToSave);
+          isDirtyRef.current = false;
           setIsDirty(false);
         }
         showToastMessage("Kaydedildi ✓", "success");
@@ -460,11 +784,27 @@ function App() {
         showToastMessage("Kayıt başarısız: " + error, "error");
       }
     },
-    [canSaveActiveFile, selectedFile, showToastMessage]
+    [showToastMessage]
   );
 
   const handleCloseSidebar = useCallback(() => {
     setSidebarOpen(false);
+  }, []);
+
+  const handleOpenSidebar = useCallback(() => {
+    setSidebarOpen(true);
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsModalOpen(true);
+  }, []);
+
+  const handleCloseSettings = useCallback(() => {
+    setSettingsModalOpen(false);
+  }, []);
+
+  const handleCancelConfirm = useCallback(() => {
+    setConfirmDialog(null);
   }, []);
 
   const handleConfirmDelete = useCallback(
@@ -485,15 +825,25 @@ function App() {
   }, []);
 
   const handleEditorDirty = useCallback(() => {
-    setIsDirty(true);
+    if (!isDirtyRef.current) {
+      isDirtyRef.current = true;
+      setIsDirty(true);
+    }
   }, []);
 
   const handleContentChange = useCallback((content: string) => {
     currentContentRef.current = content;
-    setIsDirty(true);
+    if (!isDirtyRef.current) {
+      isDirtyRef.current = true;
+      setIsDirty(true);
+    }
   }, []);
 
-  // Global Ctrl+S shortcut (when focus is outside editor)
+  const handleToggleShareTab = useCallback(() => {
+    setActiveTab((prev) => (prev === "editor" ? "share" : "editor"));
+  }, []);
+
+  // Global Ctrl+S shortcut — attaches ONCE on mount (saveFile is referentially stable)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
@@ -507,16 +857,65 @@ function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [saveFile]);
 
+  // Flush unsaved edits cleanly on native window close (with timeout guard so close never hangs)
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+
+    let unlisten: (() => void) | null = null;
+    let active = true;
+    const win = getCurrentWindow();
+
+    win
+      .onCloseRequested(async (event) => {
+        // Blur active element first so debounced inputs (e.g. ToggleView summary) commit synchronously
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        if (!isDirtyRef.current || !canSaveActiveFileRef.current || !loadedFilePathRef.current) {
+          return;
+        }
+        event.preventDefault();
+        const targetPath = loadedFilePathRef.current;
+        const contentToSave = flushEditorContentRef.current
+          ? flushEditorContentRef.current()
+          : currentContentRef.current;
+        isDirtyRef.current = false;
+
+        try {
+          await Promise.race([
+            invoke("save_file_content", {
+              path: targetPath,
+              content: contentToSave,
+            }),
+            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+          ]);
+        } catch (err) {
+          console.error("Kapatırken kaydetme hatası:", err);
+        }
+
+        await win.destroy().catch(() => {});
+      })
+      .then((fn) => {
+        if (active) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   // ----------------------------------------------------------------------------
   // RENDER ACTIVE FILE VIEW
   // ----------------------------------------------------------------------------
 
-  const renderWorkspaceContent = () => {
-    if (activeTab === "share") {
-      return <Paylas />;
-    }
-
-    if (!selectedFile || !activeFileInfo) {
+  const renderEditorOrViewer = () => {
+    if (!loadedFilePath || !activeFileInfo) {
       return (
         <div className="editor-empty-state">
           <p>Sol panelden bir dosya seçin veya yeni bir öge oluşturun.</p>
@@ -536,10 +935,10 @@ function App() {
 
     if (activeFileInfo.category === "markdown" && markdownMode === "rich") {
       return (
-        <div className="editor-wrapper">
+        <div className="editor-wrapper" style={EDITOR_WRAPPER_FLEX_STYLE}>
           <div className="editor-content">
             <TiptapEditor
-              fileKey={`${selectedFile}-${fileLoadKey}`}
+              fileKey={`${loadedFilePath}-${fileLoadKey}`}
               initialMarkdown={loadedContent}
               onMarkdownChange={handleContentChange}
               onDirty={handleEditorDirty}
@@ -554,7 +953,7 @@ function App() {
     if (activeFileInfo.is_editable) {
       return (
         <CodeTextEditor
-          fileKey={`${selectedFile}-${fileLoadKey}`}
+          fileKey={`${loadedFilePath}-${fileLoadKey}`}
           initialContent={loadedContent}
           fileName={activeFileInfo.name}
           extension={activeFileInfo.extension}
@@ -592,7 +991,7 @@ function App() {
         {!sidebarOpen && (
           <button
             className="btn btn-icon btn-secondary"
-            onClick={() => setSidebarOpen(true)}
+            onClick={handleOpenSidebar}
             title="Sidebar aç"
           >
             <Menu size={16} />
@@ -610,16 +1009,13 @@ function App() {
         deleteFile={deleteFile}
         createDirectory={createDirectory}
         deleteDirectory={deleteDirectory}
-        showNewFileInput={showNewFileInput}
-        setShowNewFileInput={setShowNewFileInput}
-        newFileName={newFileName}
-        setNewFileName={setNewFileName}
         onClose={handleCloseSidebar}
         onConfirmDelete={handleConfirmDelete}
+        isOpen={sidebarOpen}
       />
 
       {/* Editor / Viewer Area */}
-      <main className="main-content" style={{ width: "100%" }}>
+      <main className="main-content">
         {/* Top Action Bar */}
         <div className="workspace-topbar">
           <div className="workspace-topbar-file">
@@ -675,159 +1071,60 @@ function App() {
             <button
               className={`btn btn-sm ${activeTab === "share" ? "btn-primary" : "btn-secondary"}`}
               style={{ display: "flex", gap: "6px" }}
-              onClick={() => {
-                if (activeTab === "editor") {
-                  if (canSaveActiveFile) {
-                    const flushed = flushEditorContentRef.current
-                      ? flushEditorContentRef.current()
-                      : currentContentRef.current;
-                    currentContentRef.current = flushed;
-                    setLoadedContent(flushed);
-                  }
-                  setActiveTab("share");
-                } else {
-                  setActiveTab("editor");
-                }
-              }}
+              onClick={handleToggleShareTab}
             >
               <Share2 size={16} />
               Share
             </button>
             <button
               className="btn btn-icon btn-secondary"
-              onClick={() => setSettingsModalOpen(true)}
+              onClick={handleOpenSettings}
               title="Ayarlar"
             >
               <Settings size={16} />
             </button>
           </div>
+
+          <TopbarResizeHandle />
         </div>
 
-        {renderWorkspaceContent()}
+        {/* Keep active editor mounted (hidden) when Share tab is active for instant tab switching */}
+        <div style={activeTab === "share" ? EDITOR_SLOT_HIDDEN_STYLE : EDITOR_SLOT_VISIBLE_STYLE}>
+          <Suspense fallback={null}>{renderEditorOrViewer()}</Suspense>
+        </div>
+
+        {activeTab === "share" && (
+          <Suspense fallback={null}>
+            <Paylas />
+          </Suspense>
+        )}
       </main>
 
-      {/* Settings Modal */}
-      <div
-        className={`settings-overlay ${settingsModalOpen ? "open" : ""}`}
-        onClick={() => setSettingsModalOpen(false)}
-      >
-        <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              marginBottom: "24px",
-              borderBottom: "1px solid var(--border-subtle)",
-              paddingBottom: "12px",
-            }}
-          >
-            <h2 style={{ margin: 0, fontSize: "1.25rem" }}>Account Settings</h2>
-            <button
-              className="btn btn-icon btn-ghost"
-              onClick={() => setSettingsModalOpen(false)}
-              title="Close"
-            >
-              <XIcon size={16} />
-            </button>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
-            <div>
-              <label
-                style={{
-                  fontSize: "12px",
-                  fontWeight: 500,
-                  color: "var(--text-muted)",
-                  display: "block",
-                  marginBottom: "4px",
-                }}
-              >
-                Theme Profile
-              </label>
-              <select
-                className="form-input"
-                value={theme}
-                onChange={(e) => changeTheme(e.target.value as ThemeName)}
-              >
-                <option value="light">Light</option>
-                <option value="dark">Dark</option>
-                <option value="forest">Forest</option>
-                <option value="ocean">Ocean</option>
-                <option value="sunset">Sunset</option>
-              </select>
-            </div>
-          </div>
-        </div>
-      </div>
+      {/* Settings Modal — conditionally mounted only when open */}
+      {settingsModalOpen && (
+        <SettingsModal
+          theme={theme}
+          onChangeTheme={changeTheme}
+          onClose={handleCloseSettings}
+        />
+      )}
 
       {/* Toast */}
       {(showToast || isToastClosing) && (
-        <div className="toast-container">
-          <div className={`toast toast-${toastType} ${isToastClosing ? "closing" : ""}`}>
-            <div className="toast-icon">
-              {toastType === "success" ? (
-                <CheckIcon size={14} />
-              ) : toastType === "error" ? (
-                <XIcon size={14} />
-              ) : (
-                <Info size={14} />
-              )}
-            </div>
-            <div className="toast-content">
-              <div className="toast-message">{toastMessage}</div>
-            </div>
-          </div>
-        </div>
+        <ToastBanner
+          message={toastMessage}
+          type={toastType}
+          isClosing={isToastClosing}
+        />
       )}
 
       {/* Confirm Dialog */}
       {confirmDialog && (
-        <div className="settings-overlay open" onClick={() => setConfirmDialog(null)}>
-          <div
-            className="settings-modal confirm-modal"
-            onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: "400px", display: "flex", flexDirection: "column", gap: "20px" }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-              <div
-                style={{
-                  padding: "10px",
-                  backgroundColor: "rgba(239, 68, 68, 0.1)",
-                  color: "#ef4444",
-                  borderRadius: "50%",
-                }}
-              >
-                <Trash2 size={24} />
-              </div>
-              <h3 style={{ margin: 0, fontSize: "18px", fontWeight: 600 }}>Silme Onayı</h3>
-            </div>
-            <p
-              style={{
-                margin: 0,
-                fontSize: "14px",
-                color: "var(--text-secondary)",
-                lineHeight: 1.5,
-              }}
-            >
-              {confirmDialog.message}
-            </p>
-            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end", marginTop: "10px" }}>
-              <button className="btn btn-secondary" onClick={() => setConfirmDialog(null)}>
-                İptal
-              </button>
-              <button
-                className="btn btn-primary"
-                style={{ backgroundColor: "var(--danger-main, #ef4444)", borderColor: "transparent" }}
-                onClick={() => {
-                  confirmDialog.onConfirm();
-                  setConfirmDialog(null);
-                }}
-              >
-                Sil
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          message={confirmDialog.message}
+          onConfirm={confirmDialog.onConfirm}
+          onCancel={handleCancelConfirm}
+        />
       )}
     </div>
   );
