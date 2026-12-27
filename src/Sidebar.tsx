@@ -1,6 +1,22 @@
 import { useState, memo } from "react";
-import { FileNode } from "./types";
-import { File, Folder, FolderOpen, Trash2, FilePlus, FolderPlus, Check, X, FileText, PanelLeftClose } from "lucide-react";
+import type { FileCategory, FileNode } from "./types";
+import { getDisplayFileName } from "./utils/fileTypes";
+import {
+  File,
+  FileCode,
+  FileText,
+  Image as ImageIcon,
+  Music,
+  Film,
+  Folder,
+  FolderOpen,
+  Trash2,
+  FilePlus,
+  FolderPlus,
+  Check,
+  X,
+  PanelLeftClose,
+} from "lucide-react";
 
 interface SidebarProps {
   path: string;
@@ -17,6 +33,59 @@ interface SidebarProps {
   setNewFileName: (name: string) => void;
   onClose: () => void;
   onConfirmDelete: (message: string, onConfirm: () => void) => void;
+}
+
+function renderFileIcon(category?: FileCategory | null) {
+  switch (category) {
+    case "markdown":
+      return (
+        <span className="file-icon" data-type="markdown" style={{ marginRight: "8px" }}>
+          <FileText size={14} />
+        </span>
+      );
+    case "code":
+      return (
+        <span className="file-icon" data-type="code" style={{ marginRight: "8px" }}>
+          <FileCode size={14} />
+        </span>
+      );
+    case "text":
+      return (
+        <span className="file-icon" data-type="text" style={{ marginRight: "8px" }}>
+          <FileText size={14} />
+        </span>
+      );
+    case "image":
+      return (
+        <span className="file-icon" data-type="image" style={{ marginRight: "8px" }}>
+          <ImageIcon size={14} />
+        </span>
+      );
+    case "pdf":
+      return (
+        <span className="file-icon" data-type="pdf" style={{ marginRight: "8px" }}>
+          <FileText size={14} />
+        </span>
+      );
+    case "audio":
+      return (
+        <span className="file-icon" data-type="audio" style={{ marginRight: "8px" }}>
+          <Music size={14} />
+        </span>
+      );
+    case "video":
+      return (
+        <span className="file-icon" data-type="video" style={{ marginRight: "8px" }}>
+          <Film size={14} />
+        </span>
+      );
+    default:
+      return (
+        <span className="file-icon" data-type="binary" style={{ marginRight: "8px" }}>
+          <File size={14} />
+        </span>
+      );
+  }
 }
 
 const FileTreeNode = memo(({
@@ -48,26 +117,30 @@ const FileTreeNode = memo(({
   const paddingLeft = level * 12 + 12;
 
   if (!node.is_dir) {
+    const { stem, ext } = getDisplayFileName(node.name);
     return (
       <div
         className={`file-item ${isSelected ? "active" : ""}`}
         style={{ paddingLeft: `${paddingLeft}px` }}
         onClick={() => openFile(node.path)}
+        title={node.name}
       >
-        <File size={14} style={{ marginRight: "8px", color: "var(--text-muted)" }} />
+        {renderFileIcon(node.category)}
         <span className="file-card-name" style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {node.name.replace(/\.[^/.]+$/, "")}
+          {stem}
         </span>
-        <span className="file-card-extension" style={{ fontSize: "11px", color: "var(--text-muted)", marginRight: "8px" }}>
-          {node.name.includes(".") ? `.${node.name.split(".").pop()}` : ""}
-        </span>
-          <button
+        {ext && (
+          <span className="file-card-extension" style={{ fontSize: "11px", color: "var(--text-muted)", marginRight: "8px" }}>
+            {ext}
+          </span>
+        )}
+        <button
           className="btn btn-icon btn-ghost file-card-delete"
           style={{ width: "24px", height: "24px", padding: 0 }}
           onClick={(e) => {
             e.stopPropagation();
-            const separator = node.path.includes("/") ? "/" : "\\";
-            const dirPath = node.path.substring(0, node.path.lastIndexOf(separator));
+            const sepIdx = Math.max(node.path.lastIndexOf("/"), node.path.lastIndexOf("\\"));
+            const dirPath = sepIdx >= 0 ? node.path.substring(0, sepIdx) : "";
             onConfirmDelete(`"${node.name}" silinsin mi?`, () => deleteFile(dirPath, node.name, node.path));
           }}
           title="Dosyayı sil"
@@ -85,40 +158,44 @@ const FileTreeNode = memo(({
         style={{ paddingLeft: `${paddingLeft}px` }}
         onClick={() => setIsOpen(!isOpen)}
       >
-        {isOpen ? <FolderOpen size={14} style={{ marginRight: "8px", color: "var(--brand-main)" }} /> : <Folder size={14} style={{ marginRight: "8px", color: "var(--text-muted)" }} />}
+        {isOpen ? (
+          <FolderOpen size={14} style={{ marginRight: "8px", color: "var(--brand-main)" }} />
+        ) : (
+          <Folder size={14} style={{ marginRight: "8px", color: "var(--text-muted)" }} />
+        )}
         <span className="folder-card-name" style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {node.name}
         </span>
-        
+
         <div className="folder-card-actions" onClick={(e) => e.stopPropagation()} style={{ display: "flex", gap: "2px" }}>
-           <button
-             className="btn btn-icon btn-ghost sidebar-btn-xs"
-             style={{ width: "24px", height: "24px", padding: 0 }}
-             onClick={() => { setIsOpen(true); setShowInputFor("file"); setInputValue(""); }}
-             title="Yeni Dosya"
-           >
-             <FilePlus size={12} />
-           </button>
-           <button
-             className="btn btn-icon btn-ghost sidebar-btn-xs"
-             style={{ width: "24px", height: "24px", padding: 0 }}
-             onClick={() => { setIsOpen(true); setShowInputFor("dir"); setInputValue(""); }}
-             title="Yeni Klasör"
-           >
-             <FolderPlus size={12} />
-           </button>
-           <button
-             className="btn btn-icon btn-ghost file-card-delete"
-             style={{ width: "24px", height: "24px", padding: 0 }}
-             onClick={() => {
-               const separator = node.path.includes("/") ? "/" : "\\";
-               const dirPath = node.path.substring(0, node.path.lastIndexOf(separator));
-               onConfirmDelete(`"${node.name}" klasörü silinsin mi?`, () => deleteDirectory(dirPath, node.name));
-             }}
-             title="Klasörü sil"
-           >
-             <Trash2 size={12} />
-           </button>
+          <button
+            className="btn btn-icon btn-ghost sidebar-btn-xs"
+            style={{ width: "24px", height: "24px", padding: 0 }}
+            onClick={() => { setIsOpen(true); setShowInputFor("file"); setInputValue(""); }}
+            title="Yeni Dosya"
+          >
+            <FilePlus size={12} />
+          </button>
+          <button
+            className="btn btn-icon btn-ghost sidebar-btn-xs"
+            style={{ width: "24px", height: "24px", padding: 0 }}
+            onClick={() => { setIsOpen(true); setShowInputFor("dir"); setInputValue(""); }}
+            title="Yeni Klasör"
+          >
+            <FolderPlus size={12} />
+          </button>
+          <button
+            className="btn btn-icon btn-ghost file-card-delete"
+            style={{ width: "24px", height: "24px", padding: 0 }}
+            onClick={() => {
+              const sepIdx = Math.max(node.path.lastIndexOf("/"), node.path.lastIndexOf("\\"));
+              const dirPath = sepIdx >= 0 ? node.path.substring(0, sepIdx) : "";
+              onConfirmDelete(`"${node.name}" klasörü silinsin mi?`, () => deleteDirectory(dirPath, node.name));
+            }}
+            title="Klasörü sil"
+          >
+            <Trash2 size={12} />
+          </button>
         </div>
       </div>
 
@@ -128,9 +205,9 @@ const FileTreeNode = memo(({
             className="form-input"
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
-            placeholder={showInputFor === "file" ? "Dosya adı..." : "Klasör adı..."}
+            placeholder={showInputFor === "file" ? "ör. not.md, veri.json..." : "Klasör adı..."}
             autoFocus
-            style={{ width: "120px", padding: "4px 8px", fontSize: "12px", height: "24px" }}
+            style={{ width: "130px", padding: "4px 8px", fontSize: "12px", height: "24px" }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && inputValue.trim()) {
                 if (showInputFor === "file") createFile(node.path, inputValue.trim());
@@ -170,7 +247,6 @@ const FileTreeNode = memo(({
         </div>
       )}
 
-      {/* Render children */}
       {isOpen && node.children && (
         <div className="folder-children">
           {node.children.map((child: FileNode) => (
@@ -211,7 +287,6 @@ export const Sidebar = memo(({
 }: SidebarProps) => {
   return (
     <aside className="sidebar" id="sidebar">
-      {/* Header - Standard Petbottle Header */}
       <div className="sidebar-header">
         <span>Petbottle Workspace</span>
         <div className="sidebar-actions">
@@ -221,9 +296,8 @@ export const Sidebar = memo(({
         </div>
       </div>
 
-      {/* Workspace Actions (New File/Folder Only) */}
       <div style={{ padding: "12px", borderBottom: "1px solid var(--border-subtle)", display: "flex", flexDirection: "column", gap: "8px" }}>
-        {files.length > 0 && (
+        {path && (
           <div className="sidebar-file-actions" style={{ display: "flex", gap: "4px", width: "100%" }}>
             {showNewFileInput ? (
               <div className="new-file-input-container" style={{ display: "flex", gap: "4px" }}>
@@ -232,7 +306,7 @@ export const Sidebar = memo(({
                   style={{ fontSize: "12px", height: "26px", padding: "4px 8px" }}
                   value={newFileName}
                   onChange={(e) => setNewFileName(e.target.value)}
-                  placeholder="Dosya veya Klasör..."
+                  placeholder="not.md, veri.json..."
                   autoFocus
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && newFileName.trim()) {
@@ -259,7 +333,7 @@ export const Sidebar = memo(({
                 >
                   <FileText size={14} />
                 </button>
-                 <button
+                <button
                   className="btn btn-icon btn-secondary"
                   style={{ width: "26px", height: "26px", padding: 0 }}
                   title="Klasör Oluştur"
@@ -298,7 +372,6 @@ export const Sidebar = memo(({
         )}
       </div>
 
-      {/* File list (Root level nodes) */}
       <div className="file-list">
         {files.map((node) => (
           <FileTreeNode

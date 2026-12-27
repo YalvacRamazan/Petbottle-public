@@ -21,6 +21,7 @@
 @import "components/ui/context-menu.css" layer(components);
 @import "components/ui/drag-handle.css" layer(components);
 @import "components/ui/file-icons.css" layer(components);
+@import "components/ui/multi-file.css" layer(components);
 @import "components/ui/inputs.css" layer(components);
 @import "components/ui/toast.css" layer(components);
 @import "components/ui/auth.css" layer(components);

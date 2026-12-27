@@ -113,7 +113,10 @@ export const Paylas: React.FC = () => {
   const setupDataChannel = (channel: RTCDataChannel) => {
     channel.binaryType = 'arraybuffer';
     
-    channel.onopen = () => addLog('WebRTC Veri Kanalı Açıldı! Güvenli Aktarım Hazır.');
+    channel.onopen = () => {
+        addLog('WebRTC Veri Kanalı Açıldı! Güvenli Aktarım Hazır.');
+        setStatus('Bağlandı');
+    };
     channel.onclose = () => {
         resetReceiveBuffers();
         addLog('WebRTC Kanalı Kapandı.');
@@ -222,13 +225,11 @@ export const Paylas: React.FC = () => {
     
     try {
       const conn = await connectSignalR();
-      // Odayı mock ID ile kurmayı dener veya sunucudan alır, uyarlama için mock ID:
-      const mockId = Math.random().toString(36).substring(2, 8).toUpperCase();
-      try {
-        await conn.invoke("CreateRoom", mockId);
-      } catch (e) {
-        addLog("Uyarı: SignalR CreateRoom çağrısı başarısız, sadece mock kullanılıyor. Sunucu kapalı olabilir." + e);
-      }
+      // Oda kodu istemcide üretilir (6 hane, kriptografik rastgele)
+      const roomBytes = crypto.getRandomValues(new Uint8Array(6));
+      const mockId = Array.from(roomBytes, (b) => (b % 36).toString(36)).join('').toUpperCase();
+      // Sunucu odayı kuramazsa devam etme: hata dış catch'e gider
+      await conn.invoke("CreateRoom", mockId);
       setConnectionId(mockId);
       addLog(`Bağlantı oluşturuldu. Oda Kodu: ${mockId}`);
 
@@ -247,16 +248,17 @@ export const Paylas: React.FC = () => {
       const offer = await peerConnection.current.createOffer();
       await peerConnection.current.setLocalDescription(offer);
       
-      try {
-         await conn.invoke("SendOffer", mockId, offer);
-      } catch (e) {
-         addLog(`Uyarı: Teklif (Offer) sinyal sunucusuna iletilemedi: ${e}`);
-      }
-
-      setStatus('Bağlandı'); 
+      await conn.invoke("SendOffer", mockId, offer);
+      addLog('Teklif gönderildi. Karşı tarafın odaya katılması bekleniyor...');
+      // Durum 'Bağlandı' olarak veri kanalı açıldığında (onopen) güncellenir
     } catch (err) {
       addLog(`Hata: ${err}`);
       setStatus('Hata');
+      peerConnection.current?.close();
+      peerConnection.current = null;
+      await hubConnection.current?.stop();
+      hubConnection.current = null;
+      setConnectionId('');
     }
   };
 
@@ -270,8 +272,8 @@ export const Paylas: React.FC = () => {
     
     try {
       const conn = await connectSignalR();
-      await conn.invoke("JoinRoom", peerId).catch(() => addLog("Uyarı: SignalR JoinRoom başarısız."));
 
+      // Offer, JoinRoom'dan hemen sonra gelebilir: PeerConnection ÖNCE kurulmalı
       const configuration = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
       peerConnection.current = new RTCPeerConnection(configuration);
 
@@ -285,9 +287,15 @@ export const Paylas: React.FC = () => {
            conn.invoke("SendIceCandidate", peerId, event.candidate).catch(console.error);
         }
       };
-      
-      setStatus('Bağlandı');
+
+      await conn.invoke("JoinRoom", peerId);
+      addLog('Odaya katılındı, veri kanalı bekleniyor...');
+      // Durum 'Bağlandı' olarak veri kanalı açıldığında (onopen) güncellenir
     } catch (err) {
+      peerConnection.current?.close();
+      peerConnection.current = null;
+      await hubConnection.current?.stop();
+      hubConnection.current = null;
       addLog(`Katılma Hatası: ${err}`);
       setStatus('Hata');
     }

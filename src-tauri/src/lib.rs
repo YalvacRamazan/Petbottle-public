@@ -1,5 +1,6 @@
 pub mod block; //Block veri yapisi
 pub mod commands;
+pub mod file_types; // Dosya turu siniflandirma ve ikili icerik algilama
 pub mod parser; // Markdown <--> Block donusumleri
 pub mod state; // Document state yonetimi
 
@@ -11,9 +12,12 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
             commands::list_files,
+            commands::inspect_file,
             commands::get_default_path,
             commands::check_path_exists,
             commands::read_file_content,
+            commands::read_file_binary,
+            commands::open_in_default_app,
             commands::save_file_content,
             commands::create_file,
             commands::delete_file,
