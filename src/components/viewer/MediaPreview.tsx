@@ -11,6 +11,11 @@ import {
 } from "lucide-react";
 import type { FileInfo } from "../../types";
 import { formatFileSize, getFileCategoryLabel } from "../../utils/fileTypes";
+import {
+  buildMediaCacheKey,
+  buildMediaProtocolUrl,
+  sharedMediaBlobCache,
+} from "../../utils/mediaCache";
 import { BinaryFileCard } from "./BinaryFileCard";
 
 interface MediaPreviewProps {
@@ -22,51 +27,117 @@ const MIN_ZOOM = 25;
 const MAX_ZOOM = 400;
 const ZOOM_STEP = 25;
 
+function canUseMediaProtocol(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    "__TAURI_INTERNALS__" in window &&
+    typeof (window as unknown as { __TAURI_INTERNALS__?: { convertFileSrc?: unknown } })
+      .__TAURI_INTERNALS__?.convertFileSrc === "function"
+  );
+}
+
 export const MediaPreview = memo(({ fileInfo, onOpenExternal }: MediaPreviewProps) => {
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  const [usingProtocol, setUsingProtocol] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number | "fit">("fit");
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
 
+  const loadViaBlobFallback = useCallback(
+    (cancelledRef: { current: boolean }) => {
+      const cacheKey = buildMediaCacheKey(
+        fileInfo.path,
+        fileInfo.size,
+        fileInfo.modified_ms
+      );
+      const cached = sharedMediaBlobCache.get(cacheKey);
+      if (cached) {
+        setUsingProtocol(false);
+        setMediaUrl(cached);
+        setLoading(false);
+        setError(null);
+        return;
+      }
+
+      setUsingProtocol(false);
+      setLoading(true);
+      setError(null);
+      setMediaUrl(null);
+
+      invoke<ArrayBuffer>("read_file_binary", { path: fileInfo.path })
+        .then((buffer) => {
+          if (cancelledRef.current) return;
+          const blob = new Blob([buffer], { type: fileInfo.mime_type });
+          const createdUrl = URL.createObjectURL(blob);
+          sharedMediaBlobCache.set(cacheKey, createdUrl, buffer.byteLength || fileInfo.size);
+          setMediaUrl(createdUrl);
+          setLoading(false);
+        })
+        .catch((err) => {
+          if (cancelledRef.current) return;
+          setError(String(err));
+          setLoading(false);
+        });
+    },
+    [fileInfo.path, fileInfo.mime_type, fileInfo.size, fileInfo.modified_ms]
+  );
+
   useEffect(() => {
     setZoom("fit");
     setNaturalSize(null);
     if (fileInfo.too_large) {
-      setBlobUrl(null);
+      setMediaUrl(null);
+      setUsingProtocol(false);
       setLoading(false);
       setError(null);
       return;
     }
 
-    let cancelled = false;
-    let createdUrl: string | null = null;
+    const cancelledRef = { current: false };
 
-    setLoading(true);
-    setError(null);
-    setBlobUrl(null);
+    // Fast path: stream directly from Rust-gated `petbottle-media://` protocol with Range support
+    // (zero IPC ArrayBuffer copy, zero Blob RAM duplication, native WebKit cache).
+    if (canUseMediaProtocol()) {
+      try {
+        const protocolUrl = buildMediaProtocolUrl(fileInfo);
+        setUsingProtocol(true);
+        setMediaUrl(protocolUrl);
+        setLoading(false);
+        setError(null);
+        return () => {
+          cancelledRef.current = true;
+        };
+      } catch {
+        // Fall through to cached binary IPC fallback
+      }
+    }
 
-    invoke<ArrayBuffer>("read_file_binary", { path: fileInfo.path })
-      .then((buffer) => {
-        if (cancelled) return;
-        const blob = new Blob([buffer], { type: fileInfo.mime_type });
-        createdUrl = URL.createObjectURL(blob);
-        setBlobUrl(createdUrl);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(String(err));
-        setLoading(false);
-      });
+    loadViaBlobFallback(cancelledRef);
 
     return () => {
-      cancelled = true;
-      if (createdUrl) {
-        URL.revokeObjectURL(createdUrl);
-      }
+      cancelledRef.current = true;
     };
-  }, [fileInfo.path, fileInfo.mime_type, fileInfo.too_large]);
+  }, [
+    fileInfo.path,
+    fileInfo.mime_type,
+    fileInfo.size,
+    fileInfo.modified_ms,
+    fileInfo.too_large,
+    loadViaBlobFallback,
+  ]);
+
+  const handleMediaElementError = useCallback(
+    (fallbackMessage: string) => {
+      if (usingProtocol) {
+        const cancelledRef = { current: false };
+        loadViaBlobFallback(cancelledRef);
+        return;
+      }
+      setError(fallbackMessage);
+    },
+    [usingProtocol, loadViaBlobFallback]
+  );
 
   const handleZoomIn = useCallback(() => {
     setZoom((prev) => {
@@ -106,7 +177,7 @@ export const MediaPreview = memo(({ fileInfo, onOpenExternal }: MediaPreviewProp
         </div>
 
         <div className="media-preview-actions">
-          {fileInfo.category === "image" && blobUrl && (
+          {fileInfo.category === "image" && mediaUrl && (
             <div className="media-zoom-controls">
               <button
                 type="button"
@@ -169,11 +240,12 @@ export const MediaPreview = memo(({ fileInfo, onOpenExternal }: MediaPreviewProp
           </div>
         )}
 
-        {!loading && !error && blobUrl && fileInfo.category === "image" && (
+        {!loading && !error && mediaUrl && fileInfo.category === "image" && (
           <div className={`media-image-stage ${zoom === "fit" ? "is-fit" : "is-zoomed"}`}>
             <img
-              src={blobUrl}
+              src={mediaUrl}
               alt={fileInfo.name}
+              decoding="async"
               className={`media-image ${zoom === "fit" ? "is-fit" : ""}`}
               style={
                 zoom === "fit"
@@ -198,21 +270,24 @@ export const MediaPreview = memo(({ fileInfo, onOpenExternal }: MediaPreviewProp
                 });
               }}
               onError={() =>
-                setError("Bu görsel biçimi uygulama içi görüntüleyici tarafından desteklenmiyor")
+                handleMediaElementError(
+                  "Bu görsel biçimi uygulama içi görüntüleyici tarafından desteklenmiyor"
+                )
               }
             />
           </div>
         )}
 
-        {!loading && !error && blobUrl && fileInfo.category === "pdf" && (
+        {!loading && !error && mediaUrl && fileInfo.category === "pdf" && (
           <iframe
+            key={mediaUrl}
             className="media-pdf-frame"
-            src={blobUrl}
+            src={mediaUrl}
             title={fileInfo.name}
           />
         )}
 
-        {!loading && !error && blobUrl && fileInfo.category === "audio" && (
+        {!loading && !error && mediaUrl && fileInfo.category === "audio" && (
           <div className="media-audio-card">
             <div className="media-audio-icon">
               <Music size={40} />
@@ -221,22 +296,28 @@ export const MediaPreview = memo(({ fileInfo, onOpenExternal }: MediaPreviewProp
             <audio
               className="media-audio-player"
               controls
-              src={blobUrl}
+              preload="metadata"
+              src={mediaUrl}
               onError={() =>
-                setError("Bu ses biçimi uygulama içi oynatıcı tarafından desteklenmiyor")
+                handleMediaElementError(
+                  "Bu ses biçimi uygulama içi oynatıcı tarafından desteklenmiyor"
+                )
               }
             />
           </div>
         )}
 
-        {!loading && !error && blobUrl && fileInfo.category === "video" && (
+        {!loading && !error && mediaUrl && fileInfo.category === "video" && (
           <div className="media-video-stage">
             <video
               className="media-video-player"
               controls
-              src={blobUrl}
+              preload="metadata"
+              src={mediaUrl}
               onError={() =>
-                setError("Bu video biçimi uygulama içi oynatıcı tarafından desteklenmiyor")
+                handleMediaElementError(
+                  "Bu video biçimi uygulama içi oynatıcı tarafından desteklenmiyor"
+                )
               }
             />
           </div>

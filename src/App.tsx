@@ -23,6 +23,9 @@ import {
 
 import { Sidebar } from "./Sidebar";
 import { TopbarResizeHandle } from "./components/layout/ResizeHandles";
+import { CodeTextEditor } from "./components/editor/CodeTextEditor";
+import { MediaPreview } from "./components/viewer/MediaPreview";
+import { BinaryFileCard } from "./components/viewer/BinaryFileCard";
 
 import "./styles/main.css";
 import "./styles/App.css";
@@ -36,20 +39,11 @@ import type {
 } from "./types";
 import { findPreferredInitialFile, getFileCategoryLabel } from "./utils/fileTypes";
 
-// Lazy-load heavy views so startup doesn't parse/evaluate SignalR, Tiptap, lowlight, or media viewers up front
+// Keep heavy infrequently-used views lazy; tiny 3-5 KB viewers import eagerly to avoid Suspense blank flashes.
 const Paylas = lazy(() => import("./Paylas").then((m) => ({ default: m.Paylas })));
-const TiptapEditor = lazy(() =>
-  import("./components/editor/TiptapEditor").then((m) => ({ default: m.TiptapEditor }))
-);
-const CodeTextEditor = lazy(() =>
-  import("./components/editor/CodeTextEditor").then((m) => ({ default: m.CodeTextEditor }))
-);
-const MediaPreview = lazy(() =>
-  import("./components/viewer/MediaPreview").then((m) => ({ default: m.MediaPreview }))
-);
-const BinaryFileCard = lazy(() =>
-  import("./components/viewer/BinaryFileCard").then((m) => ({ default: m.BinaryFileCard }))
-);
+const loadTiptapEditor = () =>
+  import("./components/editor/TiptapEditor").then((m) => ({ default: m.TiptapEditor }));
+const TiptapEditor = lazy(loadTiptapEditor);
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -286,6 +280,9 @@ function App() {
   // ----------------------------------------------------------------------------
 
   useEffect(() => {
+    // Preload Tiptap chunk concurrently with workspace bootstrap so first Markdown render never flashes blank
+    void loadTiptapEditor();
+
     let raf2: number | null = null;
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
@@ -600,15 +597,32 @@ function App() {
       setActiveTab("editor");
 
       try {
-        if (shouldSavePrev && prevLoaded && pendingContent !== null) {
-          await invoke("save_file_content", {
-            path: prevLoaded,
-            content: pendingContent,
-          });
-          isDirtyRef.current = false;
-          setIsDirty(false);
+        // Save previous dirty file concurrently with loading the next distinct file
+        const savePromise =
+          shouldSavePrev && prevLoaded && pendingContent !== null
+            ? invoke("save_file_content", {
+                path: prevLoaded,
+                content: pendingContent,
+              })
+                .then(() => {
+                  if (loadedFilePathRef.current === prevLoaded) {
+                    isDirtyRef.current = false;
+                    setIsDirty(false);
+                  }
+                })
+                .catch((saveErr) => {
+                  console.error("Önceki dosya kaydedilemedi:", saveErr);
+                  showToastMessage("Önceki dosya kaydedilemedi: " + saveErr, "error");
+                })
+            : null;
+
+        if (prevLoaded === file && savePromise) {
+          await savePromise;
         }
         await loadFileIntoState(file);
+        if (prevLoaded !== file && savePromise) {
+          void savePromise;
+        }
       } catch (error) {
         console.error("Dosya acilamadi:", error);
         // Revert optimistic highlight if still pointing at the failed target
@@ -1011,7 +1025,6 @@ function App() {
         deleteDirectory={deleteDirectory}
         onClose={handleCloseSidebar}
         onConfirmDelete={handleConfirmDelete}
-        isOpen={sidebarOpen}
       />
 
       {/* Editor / Viewer Area */}

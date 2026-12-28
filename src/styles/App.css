@@ -69,9 +69,10 @@ body {
   z-index: 20;
   border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
   box-shadow: var(--shadow-sm);
-  transform: translateX(0);
+  transform: translate3d(0, 0, 0);
   opacity: 1;
   visibility: visible;
+  will-change: transform, opacity;
   contain: layout style;
   transition:
     transform 0.2s cubic-bezier(0.2, 0, 0, 1),
@@ -80,7 +81,7 @@ body {
 }
 
 .app-container.sidebar-collapsed .sidebar {
-  transform: translateX(-100%);
+  transform: translate3d(-100%, 0, 0);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -88,6 +89,10 @@ body {
     transform 0.2s cubic-bezier(0.2, 0, 0, 1),
     opacity 0.16s ease,
     visibility 0s linear 0.2s;
+}
+
+.app-container.sidebar-collapsed .sidebar-resize-handle {
+  display: none;
 }
 
 .main-content {
@@ -197,6 +202,47 @@ body {
 .topbar-resize-handle:focus-visible::after,
 .topbar-resize-handle.active::after {
   background-color: var(--brand-main);
+}
+
+/* GPU-composited drag preview guides (zero layout reflow during pointermove) */
+.resize-guide-x {
+  position: fixed;
+  top: 10px;
+  bottom: 10px;
+  left: 0;
+  width: 2px;
+  background-color: var(--brand-main);
+  border-radius: var(--radius-full);
+  pointer-events: none;
+  z-index: 9998;
+  opacity: 0;
+  visibility: hidden;
+  will-change: transform;
+}
+
+.resize-guide-x.visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+.resize-guide-y {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 25px;
+  height: 2px;
+  background-color: var(--brand-main);
+  border-radius: var(--radius-full);
+  pointer-events: none;
+  z-index: 9998;
+  opacity: 0;
+  visibility: hidden;
+  will-change: transform;
+}
+
+.resize-guide-y.visible {
+  opacity: 1;
+  visibility: visible;
 }
 
 @media (max-width: 768px) {

@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   DEFAULT_SIDEBAR_WIDTH,
   DEFAULT_TOPBAR_HEIGHT,
@@ -27,6 +28,7 @@ function readCssPxVar(name: string): number | null {
 
 export const SidebarResizeHandle = memo(() => {
   const handleRef = useRef<HTMLDivElement | null>(null);
+  const guideRef = useRef<HTMLDivElement | null>(null);
   const widthRef = useRef<number>(DEFAULT_SIDEBAR_WIDTH);
   const pendingWidthRef = useRef<number | null>(null);
   const rafIdRef = useRef<number | null>(null);
@@ -35,6 +37,17 @@ export const SidebarResizeHandle = memo(() => {
     startX: number;
     startWidth: number;
   } | null>(null);
+
+  const setGuidePosition = (width: number | null) => {
+    const guide = guideRef.current;
+    if (!guide) return;
+    if (width === null) {
+      guide.classList.remove("visible");
+      return;
+    }
+    guide.style.transform = `translate3d(${width}px, 0, 0)`;
+    guide.classList.add("visible");
+  };
 
   const applyWidth = (nextWidth: number, viewportWidth?: number): number => {
     const vw = viewportWidth ?? window.innerWidth;
@@ -77,6 +90,7 @@ export const SidebarResizeHandle = memo(() => {
       }
       dragRef.current = null;
       pendingWidthRef.current = null;
+      setGuidePosition(null);
       document.body.classList.remove("is-resizing-x");
     };
   }, []);
@@ -91,11 +105,13 @@ export const SidebarResizeHandle = memo(() => {
       rafIdRef.current = null;
     }
 
+    setGuidePosition(null);
+
     let finalWidth = widthRef.current;
-    if (pendingWidthRef.current !== null) {
+    if (persist && pendingWidthRef.current !== null) {
       finalWidth = applyWidth(pendingWidthRef.current);
-      pendingWidthRef.current = null;
     }
+    pendingWidthRef.current = null;
 
     try {
       if (el.hasPointerCapture(pointerId)) {
@@ -133,8 +149,11 @@ export const SidebarResizeHandle = memo(() => {
 
     document.body.classList.add("is-resizing-x");
     el.classList.add("active");
+    setGuidePosition(startWidth);
   };
 
+  // Update only the GPU-composited guide line while dragging (zero :root style invalidation
+  // and zero 60fps reflow of Tiptap/CodeTextEditor/PDF iframe); commit layout once on pointerup.
   const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
@@ -148,7 +167,7 @@ export const SidebarResizeHandle = memo(() => {
       rafIdRef.current = requestAnimationFrame(() => {
         rafIdRef.current = null;
         if (pendingWidthRef.current !== null) {
-          applyWidth(pendingWidthRef.current);
+          setGuidePosition(pendingWidthRef.current);
         }
       });
     }
@@ -185,32 +204,41 @@ export const SidebarResizeHandle = memo(() => {
   };
 
   return (
-    <div
-      ref={handleRef}
-      className="sidebar-resize-handle"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="Yan menü genişliğini ayarla"
-      aria-valuemin={MIN_SIDEBAR_WIDTH}
-      aria-valuemax={getMaxSidebarWidth(
-        typeof window !== "undefined" ? window.innerWidth : undefined
-      )}
-      aria-valuenow={DEFAULT_SIDEBAR_WIDTH}
-      tabIndex={0}
-      title="Sürükleyerek genişliği ayarla (sıfırlamak için çift tıkla)"
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerCancel}
-      onLostPointerCapture={handleLostPointerCapture}
-      onDoubleClick={handleDoubleClick}
-      onKeyDown={handleKeyDown}
-    />
+    <>
+      <div
+        ref={handleRef}
+        className="sidebar-resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Yan menü genişliğini ayarla"
+        aria-valuemin={MIN_SIDEBAR_WIDTH}
+        aria-valuemax={getMaxSidebarWidth(
+          typeof window !== "undefined" ? window.innerWidth : undefined
+        )}
+        aria-valuenow={DEFAULT_SIDEBAR_WIDTH}
+        tabIndex={0}
+        title="Sürükleyerek genişliği ayarla (sıfırlamak için çift tıkla)"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handleLostPointerCapture}
+        onDoubleClick={handleDoubleClick}
+        onKeyDown={handleKeyDown}
+      />
+      {typeof document !== "undefined"
+        ? createPortal(
+            <div ref={guideRef} className="resize-guide-x" aria-hidden="true" />,
+            document.body
+          )
+        : null}
+    </>
   );
 });
 
 export const TopbarResizeHandle = memo(() => {
   const handleRef = useRef<HTMLDivElement | null>(null);
+  const guideRef = useRef<HTMLDivElement | null>(null);
   const heightRef = useRef<number>(DEFAULT_TOPBAR_HEIGHT);
   const pendingHeightRef = useRef<number | null>(null);
   const rafIdRef = useRef<number | null>(null);
@@ -218,7 +246,19 @@ export const TopbarResizeHandle = memo(() => {
     pointerId: number;
     startY: number;
     startHeight: number;
+    topbarTop: number;
   } | null>(null);
+
+  const setGuidePosition = (height: number | null, topbarTop = 10) => {
+    const guide = guideRef.current;
+    if (!guide) return;
+    if (height === null) {
+      guide.classList.remove("visible");
+      return;
+    }
+    guide.style.transform = `translate3d(0, ${Math.round(topbarTop + height)}px, 0)`;
+    guide.classList.add("visible");
+  };
 
   const applyHeight = (nextHeight: number): number => {
     const clamped = clampTopbarHeight(nextHeight);
@@ -246,6 +286,7 @@ export const TopbarResizeHandle = memo(() => {
       }
       dragRef.current = null;
       pendingHeightRef.current = null;
+      setGuidePosition(null);
       document.body.classList.remove("is-resizing-y");
     };
   }, []);
@@ -260,11 +301,13 @@ export const TopbarResizeHandle = memo(() => {
       rafIdRef.current = null;
     }
 
+    setGuidePosition(null);
+
     let finalHeight = heightRef.current;
-    if (pendingHeightRef.current !== null) {
+    if (persist && pendingHeightRef.current !== null) {
       finalHeight = applyHeight(pendingHeightRef.current);
-      pendingHeightRef.current = null;
     }
+    pendingHeightRef.current = null;
 
     try {
       if (el.hasPointerCapture(pointerId)) {
@@ -287,10 +330,12 @@ export const TopbarResizeHandle = memo(() => {
     e.preventDefault();
     const el = e.currentTarget;
     const startHeight = clampTopbarHeight(heightRef.current);
+    const parentTop = el.parentElement?.getBoundingClientRect().top ?? 10;
     dragRef.current = {
       pointerId: e.pointerId,
       startY: e.clientY,
       startHeight,
+      topbarTop: parentTop,
     };
     pendingHeightRef.current = startHeight;
 
@@ -302,6 +347,7 @@ export const TopbarResizeHandle = memo(() => {
 
     document.body.classList.add("is-resizing-y");
     el.classList.add("active");
+    setGuidePosition(startHeight, parentTop);
   };
 
   const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
@@ -315,8 +361,8 @@ export const TopbarResizeHandle = memo(() => {
     if (rafIdRef.current === null) {
       rafIdRef.current = requestAnimationFrame(() => {
         rafIdRef.current = null;
-        if (pendingHeightRef.current !== null) {
-          applyHeight(pendingHeightRef.current);
+        if (pendingHeightRef.current !== null && dragRef.current) {
+          setGuidePosition(pendingHeightRef.current, dragRef.current.topbarTop);
         }
       });
     }
@@ -348,24 +394,32 @@ export const TopbarResizeHandle = memo(() => {
   };
 
   return (
-    <div
-      ref={handleRef}
-      className="topbar-resize-handle"
-      role="separator"
-      aria-orientation="horizontal"
-      aria-label="Üst bar yüksekliğini ayarla"
-      aria-valuemin={MIN_TOPBAR_HEIGHT}
-      aria-valuemax={MAX_TOPBAR_HEIGHT}
-      aria-valuenow={DEFAULT_TOPBAR_HEIGHT}
-      tabIndex={0}
-      title="Sürükleyerek yüksekliği ayarla (sıfırlamak için çift tıkla)"
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerCancel}
-      onLostPointerCapture={handleLostPointerCapture}
-      onDoubleClick={handleDoubleClick}
-      onKeyDown={handleKeyDown}
-    />
+    <>
+      <div
+        ref={handleRef}
+        className="topbar-resize-handle"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Üst bar yüksekliğini ayarla"
+        aria-valuemin={MIN_TOPBAR_HEIGHT}
+        aria-valuemax={MAX_TOPBAR_HEIGHT}
+        aria-valuenow={DEFAULT_TOPBAR_HEIGHT}
+        tabIndex={0}
+        title="Sürükleyerek yüksekliği ayarla (sıfırlamak için çift tıkla)"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handleLostPointerCapture}
+        onDoubleClick={handleDoubleClick}
+        onKeyDown={handleKeyDown}
+      />
+      {typeof document !== "undefined"
+        ? createPortal(
+            <div ref={guideRef} className="resize-guide-y" aria-hidden="true" />,
+            document.body
+          )
+        : null}
+    </>
   );
 });

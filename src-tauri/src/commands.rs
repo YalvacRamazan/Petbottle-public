@@ -199,6 +199,23 @@ fn is_path_allowed(path: &Path) -> Result<(), String> {
     Err("Erişim izni yok: Sadece kullanıcı klasörleri altında çalışabilirsiniz.".to_string())
 }
 
+/// Validates and canonicalizes a path for read-only media protocol streaming.
+pub fn validate_preview_media_path(path: &Path) -> Result<PathBuf, String> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "Gecersiz dosya yolu".to_string())?;
+    is_path_allowed(&canonical)?;
+    Ok(canonical)
+}
+
+fn modified_ms_from_meta(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 fn read_bounded_bytes_with_meta(
     path: &Path,
     meta: &fs::Metadata,
@@ -287,6 +304,7 @@ pub struct FileInfo {
     pub category: FileCategory,
     pub mime_type: String,
     pub size: u64,
+    pub modified_ms: u64,
     pub is_editable: bool,
     pub can_preview: bool,
     pub too_large: bool,
@@ -641,6 +659,7 @@ pub fn open_file_sync(path: &str) -> Result<OpenFileResult, String> {
             category,
             mime_type,
             size,
+            modified_ms: modified_ms_from_meta(&meta),
             is_editable,
             can_preview,
             too_large,
@@ -779,6 +798,7 @@ pub fn inspect_file_sync(path: &str) -> Result<FileInfo, String> {
         category,
         mime_type,
         size,
+        modified_ms: modified_ms_from_meta(&meta),
         is_editable,
         can_preview,
         too_large,

@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import domino from "@mixmark-io/domino";
 
 import { markdownToHtml, htmlToMarkdown } from "../src/utils/markdown.ts";
@@ -15,6 +17,8 @@ import {
   MAX_HIGHLIGHT_CHARS,
 } from "../src/utils/fileTypes.ts";
 import { lowlight, ensureLowlightLanguage } from "../src/utils/lowlight.ts";
+import { hastToSafeHtml, escapeSyntaxHtml } from "../src/utils/syntaxHtml.ts";
+import { MediaBlobCache, buildMediaCacheKey } from "../src/utils/mediaCache.ts";
 import {
   DEFAULT_SIDEBAR_WIDTH,
   DEFAULT_TOPBAR_HEIGHT,
@@ -330,4 +334,132 @@ test("layoutResize resolves keyboard shortcuts for sidebar and topbar handles", 
   assert.equal(resolveTopbarKeyboardHeight(80, "Enter", false), DEFAULT_TOPBAR_HEIGHT);
   assert.equal(resolveTopbarKeyboardHeight(80, " ", false), DEFAULT_TOPBAR_HEIGHT);
   assert.equal(resolveTopbarKeyboardHeight(80, "Escape", false), null);
+});
+
+test("index.html avoids inline <style> tags so Tauri CSP keeps style-src unsafe-inline intact for PDF previews", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const indexHtml = fs.readFileSync(path.join(repoRoot, "index.html"), "utf8");
+  const multiFileCss = fs.readFileSync(
+    path.join(repoRoot, "src/styles/components/ui/multi-file.css"),
+    "utf8"
+  );
+
+  // Any inline <style> tag in index.html causes Tauri v2 to inject 'nonce-...' into
+  // style-src, which makes WebKitGTK ignore 'unsafe-inline' inside blob: PDF iframes
+  // and collapses WebKit's internal PDFDocument viewer to 300x150px.
+  assert.equal(
+    /<style[\s>]/i.test(indexHtml),
+    false,
+    "index.html must not contain inline <style> tags; put pre-paint styles in public/boot.css"
+  );
+  assert.ok(
+    indexHtml.includes('href="/boot.css"'),
+    "index.html should load /boot.css"
+  );
+  assert.ok(
+    indexHtml.includes('src="/boot.js"'),
+    "index.html should load /boot.js"
+  );
+  assert.equal(
+    fs.existsSync(path.join(repoRoot, "public/boot.css")),
+    true,
+    "public/boot.css must exist"
+  );
+  assert.equal(
+    fs.existsSync(path.join(repoRoot, "public/boot.js")),
+    true,
+    "public/boot.js must exist"
+  );
+
+  const pdfFrameRule = multiFileCss.match(/\.media-pdf-frame\s*\{[\s\S]*?\}/);
+  assert.ok(pdfFrameRule, "expected .media-pdf-frame CSS rule");
+  assert.ok(
+    pdfFrameRule[0].includes("align-self: stretch"),
+    "expected .media-pdf-frame to explicitly stretch inside flex container"
+  );
+});
+
+test("hastToSafeHtml escapes HTML payloads and sanitizes class tokens safely", () => {
+  assert.equal(
+    escapeSyntaxHtml(`<script>alert("x" & 'y')</script>`),
+    "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;"
+  );
+
+  const html = hastToSafeHtml([
+    {
+      type: "element",
+      tagName: "span",
+      properties: { className: ["hljs-keyword", 'bad"onclick=alert(1)'] },
+      children: [{ type: "text", value: "const" }],
+    },
+    { type: "text", value: " x = " },
+    {
+      type: "element",
+      tagName: "span",
+      properties: { className: "hljs-string" },
+      children: [{ type: "text", value: '"<img src=x onerror=alert(1)>"' }],
+    },
+  ]);
+
+  assert.equal(
+    html,
+    '<span class="hljs-keyword">const</span> x = <span class="hljs-string">&quot;&lt;img src=x onerror=alert(1)&gt;&quot;</span>'
+  );
+  assert.equal(html.includes("onclick"), false);
+  assert.equal(html.includes("<img"), false);
+});
+
+test("MediaBlobCache enforces LRU order and revokes evicted Blob URLs by entry and byte limits", () => {
+  const revoked: string[] = [];
+  const cache = new MediaBlobCache({
+    maxEntries: 2,
+    maxBytes: 1000,
+    revoke: (url) => revoked.push(url),
+  });
+
+  const k1 = buildMediaCacheKey("/a.pdf", 400, 1);
+  const k2 = buildMediaCacheKey("/b.pdf", 400, 2);
+  const k3 = buildMediaCacheKey("/c.pdf", 400, 3);
+
+  cache.set(k1, "blob:1", 400);
+  cache.set(k2, "blob:2", 400);
+  // Touch k1 so k2 becomes least-recently-used
+  assert.equal(cache.get(k1), "blob:1");
+
+  cache.set(k3, "blob:3", 400);
+  assert.equal(cache.get(k2), null);
+  assert.equal(cache.get(k1), "blob:1");
+  assert.equal(cache.get(k3), "blob:3");
+  assert.deepEqual(revoked, ["blob:2"]);
+
+  // Adding a large entry over byte budget evicts older entries while keeping newest
+  const k4 = buildMediaCacheKey("/big.pdf", 900, 4);
+  cache.set(k4, "blob:4", 900);
+  assert.equal(cache.size, 1);
+  assert.equal(cache.get(k4), "blob:4");
+  assert.deepEqual(revoked, ["blob:2", "blob:1", "blob:3"]);
+
+  cache.clear();
+  assert.equal(cache.size, 0);
+  assert.equal(cache.bytes, 0);
+  assert.deepEqual(revoked, ["blob:2", "blob:1", "blob:3", "blob:4"]);
+});
+
+test("Arch PKGBUILD and update script preserve WebKitGTK GPU acceleration", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const pkgbuild = fs.readFileSync(path.join(repoRoot, "distribution/arch/PKGBUILD"), "utf8");
+  const updateScript = fs.readFileSync(path.join(repoRoot, "scripts/update-pkgbuild.sh"), "utf8");
+
+  assert.equal(
+    pkgbuild.includes("WEBKIT_DISABLE_DMABUF_RENDERER=1"),
+    false,
+    "PKGBUILD must not hardcode WEBKIT_DISABLE_DMABUF_RENDERER=1 (kills GPU rendering in WebKitGTK 2.54+)"
+  );
+  assert.equal(
+    updateScript.includes("WEBKIT_DISABLE_DMABUF_RENDERER=1"),
+    false,
+    "update-pkgbuild.sh must not hardcode WEBKIT_DISABLE_DMABUF_RENDERER=1"
+  );
+  assert.ok(pkgbuild.includes("__NV_DISABLE_EXPLICIT_SYNC"));
+  assert.ok(updateScript.includes("__NV_DISABLE_EXPLICIT_SYNC"));
 });

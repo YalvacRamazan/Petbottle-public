@@ -4,11 +4,9 @@ import {
   useRef,
   useEffect,
   useLayoutEffect,
-  useDeferredValue,
   useMemo,
   useCallback,
   type MutableRefObject,
-  type ReactNode,
   type KeyboardEvent,
 } from "react";
 import { WrapText } from "lucide-react";
@@ -21,48 +19,12 @@ import {
   MAX_HIGHLIGHT_CHARS,
 } from "../../utils/fileTypes";
 import { lowlight, ensureLowlightLanguage } from "../../utils/lowlight";
-
-interface HastText {
-  type: "text";
-  value: string;
-}
-
-interface HastElement {
-  type: "element";
-  tagName: string;
-  properties?: {
-    className?: string[] | string;
-  };
-  children?: HastNode[];
-}
-
-type HastNode = HastText | HastElement | { type: string; children?: HastNode[] };
-
-function renderHastNodes(nodes: HastNode[], keyPrefix: string): ReactNode[] {
-  const result: ReactNode[] = [];
-  for (let i = 0; i < nodes.length; i += 1) {
-    const node = nodes[i];
-    if (node.type === "text" && "value" in node) {
-      result.push(node.value);
-    } else if (node.type === "element" && "tagName" in node) {
-      const rawClass = node.properties?.className;
-      const className = Array.isArray(rawClass)
-        ? rawClass.join(" ")
-        : typeof rawClass === "string"
-          ? rawClass
-          : undefined;
-      const children = node.children
-        ? renderHastNodes(node.children, `${keyPrefix}-${i}`)
-        : null;
-      result.push(
-        <span key={`${keyPrefix}-${i}`} className={className}>
-          {children}
-        </span>
-      );
-    }
-  }
-  return result;
-}
+import {
+  hastToSafeHtml,
+  SYNC_HIGHLIGHT_CHARS,
+  LARGE_HIGHLIGHT_DEBOUNCE_MS,
+  type HastSyntaxNode,
+} from "../../utils/syntaxHtml";
 
 function countLines(text: string): number {
   let lines = 1;
@@ -114,13 +76,16 @@ export const CodeTextEditor = memo(({
     const candidate = getLowlightLanguage(extension, fileName);
     return candidate && lowlight.registered(candidate) ? candidate : null;
   });
+  const [overlayReady, setOverlayReady] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const highlightRef = useRef<HTMLPreElement | null>(null);
+  const highlightCodeRef = useRef<HTMLElement | null>(null);
   const gutterRef = useRef<HTMLPreElement | null>(null);
   const tabRafIdRef = useRef<number | null>(null);
-  const scrollRafIdRef = useRef<number | null>(null);
+  const highlightDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadedFileKeyRef = useRef(fileKey);
+  const lastHighlightedRef = useRef<{ lang: string | null; text: string } | null>(null);
 
   const usesCrlfRef = useRef(initialNormalized.usesCrlf);
   const latestNormalizedRef = useRef(initialNormalized.normalized);
@@ -140,10 +105,16 @@ export const CodeTextEditor = memo(({
     if (loadedFileKeyRef.current === fileKey) return;
     loadedFileKeyRef.current = fileKey;
 
+    if (highlightDebounceRef.current) {
+      clearTimeout(highlightDebounceRef.current);
+      highlightDebounceRef.current = null;
+    }
+
     const { normalized, usesCrlf: nextUsesCrlf } = normalizeLineEndings(initialContentRef.current);
     usesCrlfRef.current = nextUsesCrlf;
     latestNormalizedRef.current = normalized;
     isDirtyLocalRef.current = false;
+    lastHighlightedRef.current = null;
     setUsesCrlf(nextUsesCrlf);
     setContent(normalized);
     setWordWrap(category === "text" || category === "markdown");
@@ -161,16 +132,16 @@ export const CodeTextEditor = memo(({
     }
   }, [fileKey, category]);
 
-  // Cancel any pending rAFs on unmount
+  // Cancel any pending timers/rAFs on unmount
   useEffect(() => {
     return () => {
       if (tabRafIdRef.current !== null) {
         cancelAnimationFrame(tabRafIdRef.current);
         tabRafIdRef.current = null;
       }
-      if (scrollRafIdRef.current !== null) {
-        cancelAnimationFrame(scrollRafIdRef.current);
-        scrollRafIdRef.current = null;
+      if (highlightDebounceRef.current) {
+        clearTimeout(highlightDebounceRef.current);
+        highlightDebounceRef.current = null;
       }
     };
   }, []);
@@ -224,39 +195,6 @@ export const CodeTextEditor = memo(({
     };
   }, [flushContentRef, flushContent]);
 
-  // Defer syntax highlighting and line counting so urgent keystrokes stay O(1)
-  const deferredContent = useDeferredValue(content);
-  const isSynced = deferredContent === content;
-  const highlightActive = loadedLanguage !== null && deferredContent.length <= MAX_HIGHLIGHT_CHARS;
-
-  const highlightedNodes = useMemo(() => {
-    if (!highlightActive || !loadedLanguage) {
-      return null;
-    }
-    try {
-      const tree = lowlight.highlight(loadedLanguage, deferredContent);
-      return renderHastNodes(tree.children as HastNode[], "hl");
-    } catch {
-      return null;
-    }
-  }, [highlightActive, loadedLanguage, deferredContent]);
-
-  const lineCount = useMemo(() => countLines(deferredContent), [deferredContent]);
-  const gutterText = useMemo(
-    () => (wordWrap ? "" : buildLineNumbersText(lineCount)),
-    [wordWrap, lineCount]
-  );
-
-  // Defer CRLF restoration to flushContent/save instead of regex-replacing whole file per keystroke
-  const handleChange = useCallback((nextNormalized: string) => {
-    setContent(nextNormalized);
-    latestNormalizedRef.current = nextNormalized;
-    if (!isDirtyLocalRef.current) {
-      isDirtyLocalRef.current = true;
-      onDirtyRef.current?.();
-    }
-  }, []);
-
   const syncScrollPositions = useCallback(() => {
     const ta = textareaRef.current;
     if (!ta) return;
@@ -269,23 +207,99 @@ export const CodeTextEditor = memo(({
     }
   }, []);
 
-  // Coalesce high-frequency scroll events into at most one DOM write per animation frame
-  const handleScroll = useCallback(() => {
-    if (scrollRafIdRef.current !== null) return;
-    scrollRafIdRef.current = requestAnimationFrame(() => {
-      scrollRafIdRef.current = null;
+  const canHighlight =
+    loadedLanguage !== null && content.length <= MAX_HIGHLIGHT_CHARS;
+
+  const paintHighlightNow = useCallback(
+    (lang: string, text: string): boolean => {
+      const codeEl = highlightCodeRef.current;
+      if (!codeEl) return false;
+      try {
+        const tree = lowlight.highlight(lang, text);
+        const safeHtml = hastToSafeHtml(tree.children as HastSyntaxNode[]);
+        codeEl.innerHTML = text.endsWith("\n") ? `${safeHtml}\n` : safeHtml;
+        lastHighlightedRef.current = { lang, text };
+        syncScrollPositions();
+        return true;
+      } catch {
+        codeEl.textContent = "";
+        lastHighlightedRef.current = null;
+        return false;
+      }
+    },
+    [syncScrollPositions]
+  );
+
+  // Direct DOM highlight update (zero React Fiber <span> tree reconciliation).
+  // - Files <= 12 KB highlight synchronously on the same frame: ZERO typing flicker.
+  // - Larger files (12 KB - 50 KB) highlight immediately on open/language switch,
+  //   and debounce cleanly after a typing burst without flashing every single keystroke.
+  useLayoutEffect(() => {
+    if (highlightDebounceRef.current) {
+      clearTimeout(highlightDebounceRef.current);
+      highlightDebounceRef.current = null;
+    }
+
+    if (!canHighlight || !loadedLanguage) {
+      if (highlightCodeRef.current) {
+        highlightCodeRef.current.textContent = "";
+      }
+      lastHighlightedRef.current = null;
+      setOverlayReady(false);
+      return;
+    }
+
+    const prev = lastHighlightedRef.current;
+    if (prev && prev.lang === loadedLanguage && prev.text === content) {
+      setOverlayReady(true);
       syncScrollPositions();
-    });
-  }, [syncScrollPositions]);
+      return;
+    }
 
-  // Keep <pre> overlay mounted (no DOM unmount/remount churn), hide it visually while deferred
-  // highlighting catches up, and always re-sync scroll after deferred height updates.
-  const useOverlay = highlightedNodes !== null;
-  const showOverlay = useOverlay && isSynced;
+    const isInitialForFileOrLang = !prev || prev.lang !== loadedLanguage;
+    if (isInitialForFileOrLang || content.length <= SYNC_HIGHLIGHT_CHARS) {
+      const ok = paintHighlightNow(loadedLanguage, content);
+      setOverlayReady(ok);
+      return;
+    }
 
+    // Large file edit: stay in crisp plain textarea mode until typing pauses,
+    // avoiding per-keystroke monochrome/color flicker and main-thread stalls.
+    setOverlayReady(false);
+    const langSnapshot = loadedLanguage;
+    const textSnapshot = content;
+    highlightDebounceRef.current = setTimeout(() => {
+      highlightDebounceRef.current = null;
+      const ok = paintHighlightNow(langSnapshot, textSnapshot);
+      setOverlayReady(ok);
+    }, LARGE_HIGHLIGHT_DEBOUNCE_MS);
+  }, [canHighlight, loadedLanguage, content, paintHighlightNow, syncScrollPositions]);
+
+  const lineCount = useMemo(() => countLines(content), [content]);
+  const gutterText = useMemo(
+    () => (wordWrap ? "" : buildLineNumbersText(lineCount)),
+    [wordWrap, lineCount]
+  );
+
+  // Re-sync scroll when toggling wordWrap or line count changes
   useLayoutEffect(() => {
     syncScrollPositions();
-  }, [wordWrap, useOverlay, highlightedNodes, gutterText, syncScrollPositions]);
+  }, [wordWrap, lineCount, syncScrollPositions]);
+
+  // Defer CRLF restoration to flushContent/save instead of regex-replacing whole file per keystroke
+  const handleChange = useCallback((nextNormalized: string) => {
+    setContent(nextNormalized);
+    latestNormalizedRef.current = nextNormalized;
+    if (!isDirtyLocalRef.current) {
+      isDirtyLocalRef.current = true;
+      onDirtyRef.current?.();
+    }
+  }, []);
+
+  // Synchronous scroll sync keeps textarea, syntax overlay, and gutter locked on the exact same frame
+  const handleScroll = useCallback(() => {
+    syncScrollPositions();
+  }, [syncScrollPositions]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -354,22 +368,17 @@ export const CodeTextEditor = memo(({
         )}
 
         <div className="code-text-stage">
-          {useOverlay && (
-            <pre
-              ref={highlightRef}
-              className="code-text-highlight"
-              style={{ visibility: isSynced ? "visible" : "hidden" }}
-              aria-hidden="true"
-            >
-              <code>
-                {highlightedNodes}
-                {deferredContent.endsWith("\n") ? "\n" : ""}
-              </code>
-            </pre>
-          )}
+          <pre
+            ref={highlightRef}
+            className="code-text-highlight"
+            style={{ visibility: overlayReady ? "visible" : "hidden" }}
+            aria-hidden="true"
+          >
+            <code ref={highlightCodeRef} />
+          </pre>
           <textarea
             ref={textareaRef}
-            className={`code-text-input ${showOverlay ? "has-highlight-overlay" : ""}`}
+            className={`code-text-input ${overlayReady ? "has-highlight-overlay" : ""}`}
             value={content}
             onChange={(e) => handleChange(e.target.value)}
             onScroll={handleScroll}

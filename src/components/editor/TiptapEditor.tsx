@@ -6,6 +6,7 @@ import {
   useRef,
   type MutableRefObject,
 } from "react";
+import { createDocument } from "@tiptap/core";
 import { useEditor, EditorContent, ReactNodeViewRenderer, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import { EditorState } from "@tiptap/pm/state";
@@ -213,11 +214,12 @@ export const TiptapEditor = memo(({
     setCommandPanelOpen(false);
 
     const nextHtml = markdownToHtml(nextMarkdown);
-    editor.commands.setContent(nextHtml, { emitUpdate: false });
+    const nextDoc = createDocument(nextHtml, editor.schema, editor.options.parseOptions);
 
-    // Reset ProseMirror undo/redo history cleanly so Ctrl+Z cannot undo into the previous file
+    // Build and apply a single fresh EditorState (resetting undo/redo history in one pass
+    // instead of running setContent + updateState twice per file switch).
     const freshState = EditorState.create({
-      doc: editor.state.doc,
+      doc: nextDoc,
       plugins: editor.state.plugins,
     });
     editor.view.updateState(freshState);

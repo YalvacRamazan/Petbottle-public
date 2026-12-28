@@ -30,7 +30,6 @@ interface SidebarProps {
   deleteDirectory: (dirPath: string, dirname: string) => void;
   onClose: () => void;
   onConfirmDelete: (message: string, onConfirm: () => void) => void;
-  isOpen?: boolean;
 }
 
 function pathIsWithinDir(filePath: string | null, dirPath: string): boolean {
@@ -380,7 +379,6 @@ export const Sidebar = memo(({
   deleteDirectory,
   onClose,
   onConfirmDelete,
-  isOpen = true,
 }: SidebarProps) => {
   return (
     <aside className="sidebar" id="sidebar">
@@ -423,7 +421,7 @@ export const Sidebar = memo(({
         ))}
       </div>
 
-      {isOpen && <SidebarResizeHandle />}
+      <SidebarResizeHandle />
     </aside>
   );
 });

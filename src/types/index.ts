@@ -36,6 +36,7 @@ export interface FileInfo {
   category: FileCategory;
   mime_type: string;
   size: number;
+  modified_ms?: number;
   is_editable: boolean;
   can_preview: boolean;
   too_large: boolean;

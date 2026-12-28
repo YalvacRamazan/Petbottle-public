@@ -67,8 +67,6 @@
   text-overflow: ellipsis;
 
   contain: layout style;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 40px;
 }
 
 .file-item:hover {

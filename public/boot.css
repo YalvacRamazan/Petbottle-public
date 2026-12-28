@@ -1,0 +1,15 @@
+html[data-theme="light"] {
+  background-color: #e6e9ef;
+}
+html[data-theme="dark"] {
+  background-color: #090a10;
+}
+html[data-theme="forest"] {
+  background-color: #080f0a;
+}
+html[data-theme="ocean"] {
+  background-color: #04080e;
+}
+html[data-theme="sunset"] {
+  background-color: #100712;
+}

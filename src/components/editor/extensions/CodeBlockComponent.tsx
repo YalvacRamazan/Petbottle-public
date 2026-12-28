@@ -33,7 +33,7 @@ export const CodeBlockComponent = memo(({ node, updateAttributes }: NodeViewProp
           ))}
         </select>
       </div>
-      <pre>
+      <pre spellCheck={false}>
         <NodeViewContent as={"code" as "div"} className={`language-${language}`} />
       </pre>
     </NodeViewWrapper>

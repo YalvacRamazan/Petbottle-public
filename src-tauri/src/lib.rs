@@ -1,6 +1,7 @@
 pub mod block; //Block veri yapisi
 pub mod commands;
 pub mod file_types; // Dosya turu siniflandirma ve ikili icerik algilama
+pub mod media_protocol; // Sifir kopyali medya/PDF akis protokolu
 pub mod parser; // Markdown <--> Block donusumleri
 pub mod state; // Document state yonetimi
 
@@ -36,6 +37,12 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .register_asynchronous_uri_scheme_protocol("petbottle-media", |_ctx, request, responder| {
+            tauri::async_runtime::spawn_blocking(move || {
+                let response = media_protocol::build_media_response(&request);
+                responder.respond(response);
+            });
+        })
         .setup(|app| {
             // Pre-warm canonical safe roots off the UI thread during startup
             tauri::async_runtime::spawn_blocking(commands::prewarm_safe_roots);

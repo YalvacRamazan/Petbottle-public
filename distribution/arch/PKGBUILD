@@ -26,7 +26,10 @@ package() {
 
     cat <<'WRAPPER' > "${pkgdir}/usr/bin/petbottle"
 #!/bin/sh
-export WEBKIT_DISABLE_DMABUF_RENDERER=1
+# Preserve WebKitGTK GPU hardware acceleration while avoiding NVIDIA Wayland explicit-sync stalls/crashes
+if [ -e /dev/nvidiactl ] && [ -z "${__NV_DISABLE_EXPLICIT_SYNC+x}" ]; then
+  export __NV_DISABLE_EXPLICIT_SYNC=1
+fi
 exec /usr/bin/petbottle-bin "$@"
 WRAPPER
 
