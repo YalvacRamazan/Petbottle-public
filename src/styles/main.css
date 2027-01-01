@@ -19,6 +19,7 @@
 @import "components/ui/buttons.css" layer(components);
 @import "components/ui/command-panel.css" layer(components);
 @import "components/ui/context-menu.css" layer(components);
+@import "components/ui/share-menu.css" layer(components);
 @import "components/ui/drag-handle.css" layer(components);
 @import "components/ui/file-icons.css" layer(components);
 @import "components/ui/multi-file.css" layer(components);

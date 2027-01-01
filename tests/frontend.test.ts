@@ -38,6 +38,15 @@ import {
   resolveTopbarKeyboardHeight,
   writeStoredDimension,
 } from "../src/utils/layoutResize.ts";
+import {
+  MAX_SHARE_ENCODED_LENGTH,
+  MAX_SHARE_TEXT_CHARS,
+  buildShareTargets,
+  buildShareUrl,
+  isAllowedShareUrl,
+  prepareSharePayload,
+  truncateForShareUrl,
+} from "../src/utils/shareLinks.ts";
 
 const parseDom = (html: string) => domino.createDocument(html) as unknown as Document;
 
@@ -462,4 +471,223 @@ test("Arch PKGBUILD and update script preserve WebKitGTK GPU acceleration", () =
   );
   assert.ok(pkgbuild.includes("__NV_DISABLE_EXPLICIT_SYNC"));
   assert.ok(updateScript.includes("__NV_DISABLE_EXPLICIT_SYNC"));
+});
+
+test("prepareSharePayload normalizes text files, ignores non-text files, and preserves fullText on truncation", () => {
+  const normal = prepareSharePayload({
+    fileName: "notlar.md",
+    content: "  Merhaba\r\nDünya  \r\n",
+    isTextFile: true,
+  });
+  assert.equal(normal.title, "notlar.md");
+  assert.equal(normal.fullText, "Merhaba\nDünya");
+  assert.equal(normal.text, "Merhaba\nDünya");
+  assert.equal(normal.hasText, true);
+  assert.equal(normal.truncated, false);
+
+  const blank = prepareSharePayload({
+    fileName: "bos.md",
+    content: "   \r\n\t  ",
+    isTextFile: true,
+  });
+  assert.equal(blank.hasText, false);
+  assert.equal(blank.text, "");
+  assert.equal(blank.fullText, "");
+
+  const nonText = prepareSharePayload({
+    fileName: "photo.png",
+    content: "stale buffer text",
+    isTextFile: false,
+  });
+  assert.equal(nonText.title, "photo.png");
+  assert.equal(nonText.hasText, false);
+  assert.equal(nonText.text, "");
+  assert.equal(nonText.fullText, "");
+
+  const longContent = "a".repeat(MAX_SHARE_TEXT_CHARS + 500);
+  const longPayload = prepareSharePayload({
+    fileName: "uzun.md",
+    content: longContent,
+    isTextFile: true,
+  });
+  assert.equal(longPayload.hasText, true);
+  assert.equal(longPayload.truncated, true);
+  assert.equal(longPayload.fullText, longContent);
+  assert.ok(longPayload.text.endsWith("…"));
+  assert.ok(Array.from(longPayload.text).length <= MAX_SHARE_TEXT_CHARS);
+  assert.ok(encodeURIComponent(longPayload.text).length <= MAX_SHARE_ENCODED_LENGTH);
+});
+
+test("truncateForShareUrl respects encoded length budget for Turkish chars and never splits emoji surrogate pairs", () => {
+  const emojis = "🚀".repeat(600);
+  const res = truncateForShareUrl(emojis, 2000, 300);
+  assert.equal(res.truncated, true);
+  assert.ok(res.text.endsWith("…"));
+  assert.ok(encodeURIComponent(res.text).length <= 300);
+  // No lone UTF-16 surrogates (U+D800..U+DFFF unpaired)
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(res.text), false);
+
+  const turkish = "ğüşiöçĞÜŞİÖÇ ".repeat(400);
+  const trRes = truncateForShareUrl(turkish, MAX_SHARE_TEXT_CHARS, MAX_SHARE_ENCODED_LENGTH);
+  assert.equal(trRes.truncated, true);
+  assert.ok(encodeURIComponent(trRes.text).length <= MAX_SHARE_ENCODED_LENGTH);
+});
+
+test("shareLinks handles lone UTF-16 surrogates, boundary limits, and very large inputs without throwing", () => {
+  // Lone high and low surrogates must never trigger URIError
+  const malformed = "abc\uD800def\uDC00ghi";
+  const payload = prepareSharePayload({
+    fileName: "bad\uD800name.md",
+    content: malformed,
+    isTextFile: true,
+  });
+  assert.equal(payload.hasText, true);
+  for (const target of buildShareTargets(payload)) {
+    assert.equal(isAllowedShareUrl(target.url), true, `invalid url for ${target.id}`);
+  }
+  // Direct buildShareUrl with raw malformed payload must also be safe
+  assert.doesNotThrow(() =>
+    buildShareUrl("whatsapp", { title: "\uD800", text: "\uDC00", hasText: true })
+  );
+
+  // Exact boundary fit (no unnecessary truncation)
+  const exact = "a".repeat(20);
+  assert.deepEqual(truncateForShareUrl(exact, 20, 20), { text: exact, truncated: false });
+
+  // Degenerate limits
+  assert.deepEqual(truncateForShareUrl("hello", 0, 100), { text: "", truncated: true });
+  assert.deepEqual(truncateForShareUrl("hello", -5, 100), { text: "", truncated: true });
+  assert.deepEqual(truncateForShareUrl("hello", 1, 100), { text: "…", truncated: true });
+  assert.deepEqual(truncateForShareUrl("hello", 10, 5), { text: "", truncated: true });
+
+  // Large 1 MB input must truncate in O(min(n, maxChars)) without scanning/allocating full string
+  const huge = "x".repeat(1_000_000);
+  const start = performance.now();
+  const hugeRes = truncateForShareUrl(huge);
+  const elapsedMs = performance.now() - start;
+  assert.equal(hugeRes.truncated, true);
+  assert.equal(hugeRes.text.length, MAX_SHARE_TEXT_CHARS);
+  assert.ok(elapsedMs < 50, `expected fast truncation on 1MB input, took ${elapsedMs.toFixed(2)}ms`);
+});
+
+test("buildShareUrl builds properly encoded browser links for all supported platforms", () => {
+  const payload = prepareSharePayload({
+    fileName: "Toplantı & Notlar?.md",
+    content: "Soru #1: A + B = 100%?\nYeni satır",
+    isTextFile: true,
+  });
+
+  const waUrl = buildShareUrl("whatsapp", payload);
+  assert.ok(waUrl.startsWith("https://wa.me/?text="));
+  assert.equal(
+    decodeURIComponent(waUrl.slice("https://wa.me/?text=".length)),
+    payload.text
+  );
+
+  const tgUrl = buildShareUrl("telegram", payload);
+  assert.ok(tgUrl.startsWith("https://t.me/share/url?url=%20&text="));
+  assert.equal(
+    decodeURIComponent(tgUrl.slice("https://t.me/share/url?url=%20&text=".length)),
+    payload.text
+  );
+
+  const signalUrl = buildShareUrl("signal", payload);
+  assert.equal(signalUrl, "https://signal.org/");
+
+  const discordUrl = buildShareUrl("discord", payload);
+  assert.equal(discordUrl, "https://discord.com/channels/@me");
+
+  const xUrl = buildShareUrl("x", payload);
+  assert.ok(xUrl.startsWith("https://x.com/intent/tweet?text="));
+  assert.equal(
+    decodeURIComponent(xUrl.slice("https://x.com/intent/tweet?text=".length)),
+    payload.text
+  );
+
+  const blueskyUrl = buildShareUrl("bluesky", payload);
+  assert.ok(blueskyUrl.startsWith("https://bsky.app/intent/compose?text="));
+  assert.equal(
+    decodeURIComponent(blueskyUrl.slice("https://bsky.app/intent/compose?text=".length)),
+    payload.text
+  );
+
+  const redditUrl = buildShareUrl("reddit", payload);
+  assert.ok(redditUrl.startsWith("https://www.reddit.com/submit?type=TEXT&"));
+  assert.ok(redditUrl.includes(`title=${encodeURIComponent("Toplantı & Notlar?.md")}`));
+  assert.ok(redditUrl.includes(`text=${encodeURIComponent(payload.text)}`));
+
+  const emailUrl = buildShareUrl("email", payload);
+  assert.ok(emailUrl.startsWith("mailto:?"));
+  assert.ok(emailUrl.includes(`subject=${encodeURIComponent("Toplantı & Notlar?.md")}`));
+  assert.ok(emailUrl.includes(`body=${encodeURIComponent(payload.text)}`));
+
+  const emptyPayload = prepareSharePayload({ fileName: null, content: null, isTextFile: false });
+  assert.equal(buildShareUrl("whatsapp", emptyPayload), "https://web.whatsapp.com/");
+  assert.equal(buildShareUrl("telegram", emptyPayload), "https://web.telegram.org/");
+  assert.equal(buildShareUrl("signal", emptyPayload), "https://signal.org/");
+  assert.equal(buildShareUrl("discord", emptyPayload), "https://discord.com/channels/@me");
+  assert.equal(buildShareUrl("x", emptyPayload), "https://x.com/intent/tweet");
+  assert.equal(buildShareUrl("bluesky", emptyPayload), "https://bsky.app/intent/compose");
+  assert.equal(buildShareUrl("reddit", emptyPayload), "https://www.reddit.com/submit");
+  assert.equal(buildShareUrl("email", emptyPayload), "mailto:");
+});
+
+test("buildShareTargets returns all platforms in order and marks Signal and Discord for clipboard copy", () => {
+  const payload = prepareSharePayload({
+    fileName: "not.md",
+    content: "Kısa not",
+    isTextFile: true,
+  });
+  const targets = buildShareTargets(payload);
+  assert.deepEqual(
+    targets.map((t) => t.id),
+    ["whatsapp", "telegram", "signal", "discord", "x", "bluesky", "reddit", "email"]
+  );
+  assert.equal(targets.find((t) => t.id === "signal")?.copyBeforeOpen, true);
+  assert.equal(targets.find((t) => t.id === "discord")?.copyBeforeOpen, true);
+  for (const id of ["whatsapp", "telegram", "x", "bluesky", "reddit", "email"] as const) {
+    assert.equal(targets.find((t) => t.id === id)?.copyBeforeOpen, false);
+  }
+  for (const t of targets) {
+    assert.equal(isAllowedShareUrl(t.url), true, `expected allowed URL for ${t.id}: ${t.url}`);
+  }
+});
+
+test("isAllowedShareUrl allows only https and mailto schemes", () => {
+  assert.equal(isAllowedShareUrl("https://wa.me/?text=hi"), true);
+  assert.equal(isAllowedShareUrl("https://t.me/share/url?url=%20&text=hi"), true);
+  assert.equal(isAllowedShareUrl("https://signal.org/"), true);
+  assert.equal(isAllowedShareUrl("mailto:?subject=test&body=hi"), true);
+  assert.equal(isAllowedShareUrl("mailto:"), true);
+  assert.equal(isAllowedShareUrl("javascript:alert(1)"), false);
+  assert.equal(isAllowedShareUrl("data:text/html,hi"), false);
+  assert.equal(isAllowedShareUrl("file:///etc/passwd"), false);
+  assert.equal(isAllowedShareUrl("http://example.com"), false);
+  assert.equal(isAllowedShareUrl("sgnl://send"), false);
+  assert.equal(isAllowedShareUrl(""), false);
+});
+
+test("App topbar wires ShareMenu and disconnects WebRTC Paylas while preserving Paylas.tsx", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const appSource = fs.readFileSync(path.join(repoRoot, "src/App.tsx"), "utf8");
+  const paylasPath = path.join(repoRoot, "src/Paylas.tsx");
+
+  assert.equal(
+    fs.existsSync(paylasPath),
+    true,
+    "src/Paylas.tsx should remain preserved on disk for future reuse"
+  );
+  assert.equal(
+    appSource.includes("Paylas"),
+    false,
+    "src/App.tsx must not import or render WebRTC Paylas"
+  );
+  assert.ok(
+    appSource.includes('from "./components/layout/ShareMenu"'),
+    "src/App.tsx should import ShareMenu"
+  );
+  assert.ok(
+    appSource.includes("<ShareMenu"),
+    "src/App.tsx should render ShareMenu in the topbar"
+  );
 });

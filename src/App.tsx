@@ -14,7 +14,6 @@ import {
   Info,
   FolderOpen,
   Settings,
-  Share2,
   Trash2,
   Save,
   Code2,
@@ -23,6 +22,7 @@ import {
 
 import { Sidebar } from "./Sidebar";
 import { TopbarResizeHandle } from "./components/layout/ResizeHandles";
+import { ShareMenu } from "./components/layout/ShareMenu";
 import { CodeTextEditor } from "./components/editor/CodeTextEditor";
 import { MediaPreview } from "./components/viewer/MediaPreview";
 import { BinaryFileCard } from "./components/viewer/BinaryFileCard";
@@ -38,9 +38,9 @@ import type {
   BootstrapResult,
 } from "./types";
 import { findPreferredInitialFile, getFileCategoryLabel } from "./utils/fileTypes";
+import type { SharePayloadInput } from "./utils/shareLinks";
 
 // Keep heavy infrequently-used views lazy; tiny 3-5 KB viewers import eagerly to avoid Suspense blank flashes.
-const Paylas = lazy(() => import("./Paylas").then((m) => ({ default: m.Paylas })));
 const loadTiptapEditor = () =>
   import("./components/editor/TiptapEditor").then((m) => ({ default: m.TiptapEditor }));
 const TiptapEditor = lazy(loadTiptapEditor);
@@ -195,15 +195,11 @@ const ToastBanner = memo(({
   </div>
 ));
 
-const EDITOR_SLOT_VISIBLE_STYLE: React.CSSProperties = {
+const EDITOR_SLOT_STYLE: React.CSSProperties = {
   display: "flex",
   flex: 1,
   minHeight: 0,
   flexDirection: "column",
-};
-
-const EDITOR_SLOT_HIDDEN_STYLE: React.CSSProperties = {
-  display: "none",
 };
 
 const EDITOR_WRAPPER_FLEX_STYLE: React.CSSProperties = {
@@ -212,8 +208,6 @@ const EDITOR_WRAPPER_FLEX_STYLE: React.CSSProperties = {
 };
 
 function App() {
-  const [activeTab, setActiveTab] = useState<"editor" | "share">("editor");
-
   // Workspace & File State
   const [path, setPath] = useState("");
   const [files, setFiles] = useState<FileNode[]>([]);
@@ -267,11 +261,13 @@ function App() {
   const pathRef = useRef(path);
   const selectedFileRef = useRef(selectedFile);
   const loadedFilePathRef = useRef(loadedFilePath);
+  const activeFileInfoRef = useRef(activeFileInfo);
   const isDirtyRef = useRef(isDirty);
   const canSaveActiveFileRef = useRef(canSaveActiveFile);
   pathRef.current = path;
   selectedFileRef.current = selectedFile;
   loadedFilePathRef.current = loadedFilePath;
+  activeFileInfoRef.current = activeFileInfo;
   isDirtyRef.current = isDirty;
   canSaveActiveFileRef.current = canSaveActiveFile;
 
@@ -577,7 +573,6 @@ function App() {
       const prevSelected = selectedFileRef.current;
       const prevLoaded = loadedFilePathRef.current;
       if (file === prevSelected && file === prevLoaded) {
-        setActiveTab("editor");
         return;
       }
 
@@ -594,7 +589,6 @@ function App() {
       // Optimistically highlight clicked file immediately on frame 0
       setSelectedFile(file);
       selectedFileRef.current = file;
-      setActiveTab("editor");
 
       try {
         // Save previous dirty file concurrently with loading the next distinct file
@@ -853,8 +847,20 @@ function App() {
     }
   }, []);
 
-  const handleToggleShareTab = useCallback(() => {
-    setActiveTab((prev) => (prev === "editor" ? "share" : "editor"));
+  const getShareInput = useCallback((): SharePayloadInput => {
+    const info = activeFileInfoRef.current;
+    const isEditableText = Boolean(canSaveActiveFileRef.current);
+    const content = isEditableText
+      ? flushEditorContentRef.current
+        ? flushEditorContentRef.current()
+        : currentContentRef.current
+      : null;
+
+    return {
+      fileName: info?.name ?? null,
+      content,
+      isTextFile: isEditableText,
+    };
   }, []);
 
   // Global Ctrl+S shortcut — attaches ONCE on mount (saveFile is referentially stable)
@@ -1032,7 +1038,7 @@ function App() {
         {/* Top Action Bar */}
         <div className="workspace-topbar">
           <div className="workspace-topbar-file">
-            {activeTab === "editor" && activeFileInfo && (
+            {activeFileInfo && (
               <>
                 <span className="workspace-topbar-filename" title={activeFileInfo.name}>
                   {activeFileInfo.name}
@@ -1048,8 +1054,7 @@ function App() {
           </div>
 
           <div className="workspace-topbar-actions">
-            {activeTab === "editor" &&
-              activeFileInfo?.category === "markdown" &&
+            {activeFileInfo?.category === "markdown" &&
               !activeFileInfo.too_large && (
                 <button
                   className="btn btn-sm btn-secondary"
@@ -1062,7 +1067,7 @@ function App() {
                 </button>
               )}
 
-            {activeTab === "editor" && canSaveActiveFile && (
+            {canSaveActiveFile && (
               <button
                 className={`btn btn-sm ${isDirty ? "btn-primary" : "btn-secondary"}`}
                 style={{ display: "flex", alignItems: "center", gap: "6px" }}
@@ -1081,14 +1086,10 @@ function App() {
             >
               <FolderOpen size={16} />
             </button>
-            <button
-              className={`btn btn-sm ${activeTab === "share" ? "btn-primary" : "btn-secondary"}`}
-              style={{ display: "flex", gap: "6px" }}
-              onClick={handleToggleShareTab}
-            >
-              <Share2 size={16} />
-              Share
-            </button>
+            <ShareMenu
+              getShareInput={getShareInput}
+              onNotify={showToastMessage}
+            />
             <button
               className="btn btn-icon btn-secondary"
               onClick={handleOpenSettings}
@@ -1101,16 +1102,9 @@ function App() {
           <TopbarResizeHandle />
         </div>
 
-        {/* Keep active editor mounted (hidden) when Share tab is active for instant tab switching */}
-        <div style={activeTab === "share" ? EDITOR_SLOT_HIDDEN_STYLE : EDITOR_SLOT_VISIBLE_STYLE}>
+        <div style={EDITOR_SLOT_STYLE}>
           <Suspense fallback={null}>{renderEditorOrViewer()}</Suspense>
         </div>
-
-        {activeTab === "share" && (
-          <Suspense fallback={null}>
-            <Paylas />
-          </Suspense>
-        )}
       </main>
 
       {/* Settings Modal — conditionally mounted only when open */}
